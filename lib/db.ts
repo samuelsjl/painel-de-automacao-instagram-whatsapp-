@@ -167,7 +167,7 @@ export function seedDb(): Db {
       instagramUsername: 'magaobombado',
       lastCheckAt: null,
       whatsappPairingMethod: 'qr',
-      whatsappPhone: '88994093288',
+      whatsappPhone: '88994093255',
       whatsappPhoneCode: null,
       whatsappPhoneCodeAt: null,
       whatsappPhoneCodeExpiresAt: null,

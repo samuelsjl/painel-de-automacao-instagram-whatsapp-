@@ -117,7 +117,7 @@ export default function Page() {
   const [profile, setProfile] = useState('');
   const [group, setGroup] = useState('');
   const [igUser, setIgUser] = useState('');
-  const [phone, setPhone] = useState('88994093288');
+  const [phone, setPhone] = useState('88994093255');
   const [pairMethod, setPairMethod] = useState<'phone' | 'qr'>('phone');
   // Estado do pareamento por código: nunca fica travado em "Gerando…".
   const [pairGenerating, setPairGenerating] = useState(false);

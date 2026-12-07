@@ -63,7 +63,7 @@ sem planos. Um único dono: Instagram `@magaobombado`.
   - `CRON_SECRET` — opcional, segredo do cron (se definido, o
     `/api/check` manual exige `?manual=1`).
   - `INSTAGRAM_USERNAME` — padrão `magaobombado` (seed).
-  - `WHATSAPP_PHONE` — padrão `88994093288` (seed).
+  - `WHATSAPP_PHONE` — padrão `88994093255` (seed; número correto do Samuel, +55 88 99409-3255).
   - `CHECK_INTERVAL_MINUTES` — padrão `30`.
 
 ## Limites honestos
