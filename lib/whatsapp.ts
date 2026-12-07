@@ -363,27 +363,32 @@ async function requestCodeOnce(sock: SocketHandle, fullPhone: string): Promise<s
 // reinício. O observador escuta os dois E verifica `registered` por
 // polling a cada 1 s (o evento pode chegar antes do listener ou se
 // perder na reconexão — o polling não deixa a confirmação passar
-// batida), com prazo de 52 s.
-// BUG CORRIGIDO (2026-12-07): o observador antigo morria aos 45 s e
-// a rota ainda devolvia o código com só ~28 s de validade restante
-// (a geração levava ~32 s). Quem digitava depois dos 45 s — caso
-// comum, pois trocar de app e digitar leva tempo — nunca era
-// confirmado: o socket fechava antes de o servidor entregar as
-// credenciais e o "Verificar conexão" depois só via credenciais não
-// registradas. Agora a geração é rápida (o código sai com quase os
-// 60 s inteiros de validade) e o observador cobre quase toda ela.
+// batida), com prazo de 42 s.
+// BUG CORRIGIDO (2026-12-07): o código digitado dentro do tempo não
+// conectava porque (1) o observador morria antes do código expirar
+// e (2) o "Verificar conexão" desistia sem deixar o socket conectar
+// quando as credenciais salvas ainda diziam não registradas — as
+// credenciais registradas só chegam PELO SOCKET, ao (re)conectar.
+// Agora a confirmação confiável é o "Verificar conexão", que espera
+// o registro chegar pelo socket (ver checkWhatsAppConnection).
 function makeWatcher(sock: SocketHandle, persist: () => Promise<void>) {
   return (onConnected: () => Promise<void>) => {
     void (async () => {
-      // A função da Vercel morre aos 60 s (maxDuration) — o observador
-      // fica no máximo 52 s para terminar limpo, sem erro de timeout
-      // no log. O restante da confirmação fica por conta do botão
-      // "Verificar conexão".
-      const deadline = Date.now() + 52_000;
+      // A função da Vercel morre aos 60 s (maxDuration) e o observador
+      // precisa terminar LIMPO antes disso — na versão anterior ele ia
+      // até 52 s e a função era morta no meio, deixando um erro de
+      // timeout no log a cada pareamento. Agora o observador cobre
+      // 42 s e termina sozinho; o restante da confirmação fica por
+      // conta do botão "Verificar conexão", que agora reconecta e
+      // espera o registro chegar pelo socket (ver
+      // checkWhatsAppConnection) — ele é o caminho confiável, não o
+      // observador.
+      const deadline = Date.now() + 42_000;
       let done = false;
       const finish = async () => {
         if (done) return;
         done = true;
+        console.log('[whatsapp] observador: pareamento confirmado, persistindo credenciais.');
         // Persiste ANTES de avisar: se o "Verificar conexão" rodar
         // em outra instância, ele precisa ler as credenciais já
         // registradas no Blob — antes, a corrida entre persist e
@@ -409,6 +414,9 @@ function makeWatcher(sock: SocketHandle, persist: () => Promise<void>) {
           const now = (sock.authState as { creds: { registered?: boolean } }).creds;
           if (now.registered) await finish();
           if (lastDisconnectCode(sock) === DisconnectReason.loggedOut) break;
+        }
+        if (!done) {
+          console.log('[whatsapp] observador: encerrou sem confirmação — se o código foi digitado depois, use "Verificar conexão".');
         }
       } catch {
         // Observador de fundo: nunca derruba a resposta.
@@ -437,73 +445,69 @@ function formatPairingCode(raw: string): string {
 
 // Reconecta com as credenciais persistidas e diz se o WhatsApp aceitou
 // o pareamento (ou seja, se o Samuel já digitou o código no celular).
+//
+// CAUSA RAIZ DO BUG DE 2026-12-07 (código digitado dentro do tempo e
+// mesmo assim "não conectou"): a versão anterior desistia no ato quando
+// as credenciais salvas ainda diziam `registered: false` — fechava o
+// socket sem nem deixar ele conectar. Mas as credenciais registradas só
+// chegam PELO SOCKET: quando o celular aceita o código, o servidor do
+// WhatsApp entrega as credenciais ao (re)conectar com aquela identidade.
+// O observador de fundo morre aos ~42 s (a função serverless é morta
+// aos 60 s) e o código vale 60 s — quem digitava depois do observador
+// morrer ficava sem nenhum caminho de confirmação, porque o
+// "Verificar conexão" também não deixava o socket conectar. Agora esta
+// função ESPERA o registro chegar pelo socket (até o prazo) antes de
+// declarar "não pareado" — ela é o caminho confiável de confirmação,
+// e não o observador.
 export async function checkWhatsAppConnection(timeoutMs = 20_000): Promise<{
   connected: boolean;
   loggedOut: boolean;
 }> {
   const attempt = async (): Promise<{ connected: boolean; loggedOut: boolean; registered: boolean }> => {
     const { sock, persist } = await openSocket();
+    const deadline = Date.now() + timeoutMs;
     try {
-      const creds = (sock.authState as { creds: AuthenticationCreds }).creds;
-      if (!creds.registered) {
-        // Corrida com o observador: o Samuel pode ter digitado o
-        // código há segundos e o observador ainda estar persistindo
-        // as credenciais no Blob. Espera 3 s e relê o Blob uma vez
-        // antes de declarar "não pareado".
-        try {
-          sock.end(undefined);
-        } catch {
-          // ignore
+      // Se as credenciais ainda não estão registradas, espera o registro
+      // chegar pelo socket: o celular pode já ter aceitado o código e o
+      // servidor entrega as credenciais registradas ao (re)conectar com
+      // esta identidade. Desistir aqui sem esperar era o bug.
+      const waitRegistered = async (): Promise<boolean> => {
+        while (Date.now() < deadline) {
+          if ((sock.authState as { creds: { registered?: boolean } }).creds.registered) return true;
+          if (lastDisconnectCode(sock) === DisconnectReason.loggedOut) return false;
+          await sleep(500);
         }
-        await sleep(3_000);
-        await loadAuthFromBlob(true);
-        const again = await useMultiFileAuthState(AUTH_DIR);
-        if (!again.state.creds.registered) {
-          return { connected: false, loggedOut: false, registered: false };
-        }
-        const { sock: sock2, persist: persist2 } = await openSocket(again);
-        try {
-          const state = await waitForConnection(sock2, timeoutMs);
-          if (state === 'open') {
-            await persist2();
-            return { connected: true, loggedOut: false, registered: true };
-          }
-          const code = lastDisconnectCode(sock2);
-          return { connected: false, loggedOut: code === DisconnectReason.loggedOut, registered: true };
-        } finally {
-          try {
-            sock2.end(undefined);
-          } catch {
-            // ignore
-          }
-        }
+        return (sock.authState as { creds: { registered?: boolean } }).creds.registered ?? false;
+      };
+      const registered = (sock.authState as { creds: AuthenticationCreds }).creds.registered
+        ? true
+        : await waitRegistered();
+      if (!registered) {
+        const loggedOut = lastDisconnectCode(sock) === DisconnectReason.loggedOut;
+        if (loggedOut) await clearWhatsAppAuth();
+        console.log('[whatsapp] verify: credenciais ainda não registradas após esperar — código não aceito ou expirado.');
+        return { connected: false, loggedOut, registered: false };
       }
-      const state = await waitForConnection(sock, timeoutMs);
+      const remaining = Math.max(3_000, deadline - Date.now());
+      const state = await waitForConnection(sock, remaining);
       if (state === 'open') {
         await persist();
-        try {
-          sock.end(undefined);
-        } catch {
-          // ignore
-        }
+        console.log('[whatsapp] verify: conectado.');
         return { connected: true, loggedOut: false, registered: true };
       }
       const code = lastDisconnectCode(sock);
       const loggedOut = code === DisconnectReason.loggedOut;
       if (loggedOut) await clearWhatsAppAuth();
-      try {
-        sock.end(undefined);
-      } catch {
-        // ignore
-      }
+      console.log('[whatsapp] verify: registrado mas a conexão não abriu.');
       return { connected: false, loggedOut, registered: true };
     } catch {
+      return { connected: false, loggedOut: false, registered: false };
+    } finally {
       try {
         sock.end(undefined);
       } catch {
         // ignore
       }
-      return { connected: false, loggedOut: false, registered: false };
     }
   };
 

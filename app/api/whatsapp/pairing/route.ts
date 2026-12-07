@@ -40,6 +40,32 @@ export async function POST(req: Request) {
   // Sem pré-checagem de conexão aqui: ela abriria um segundo socket
   // do WhatsApp e custava segundos — o requestPairingCode já detecta
   // credenciais registradas e devolve ALREADY_CONNECTED/REGISTERED.
+  //
+  // CORREÇÃO (2026-12-07): se já existe um código ainda válido (mais
+  // de 15 s restantes), devolve ELE em vez de gerar outro. Gerar um
+  // código novo descarta a identidade do anterior — então um segundo
+  // clique em "Gerar código" invalidava o código que o Samuel já
+  // tinha copiado, e o código colado dentro do tempo não conectava.
+  const existingCode = db.settings.whatsappPhoneCode;
+  const existingExpiresAt = db.settings.whatsappPhoneCodeExpiresAt;
+  const existingExpiresMs = existingExpiresAt ? Date.parse(existingExpiresAt) : 0;
+  if (
+    existingCode &&
+    existingExpiresAt &&
+    !Number.isNaN(existingExpiresMs) &&
+    existingExpiresMs - Date.now() > 15_000 &&
+    db.settings.whatsappStatus === 'aguardando_pareamento'
+  ) {
+    await saveDb(db);
+    return NextResponse.json({
+      method,
+      status: 'aguardando_pareamento',
+      code: existingCode,
+      expiresAt: existingExpiresAt,
+      generatedInMs: 0,
+      message: 'O código anterior ainda vale — use ele, sem gerar outro.',
+    });
+  }
   db.settings.whatsappPhoneCode = null;
   db.settings.whatsappPhoneCodeAt = null;
   db.settings.whatsappPhoneCodeExpiresAt = null;
@@ -73,11 +99,13 @@ export async function POST(req: Request) {
               await saveDb(fresh);
               resolve();
             });
-            // Segurança: resolve de qualquer forma antes do limite de
-            // 60 s da função, para não gerar erro de timeout no log.
-            // O observador cobre 52 s (quase toda a validade do
-            // código); a folga aqui é só para ele terminar limpo.
-            setTimeout(resolve, 56_000);
+            // Segurança: resolve de qualquer forma bem antes do limite
+            // de 60 s da função, para não gerar erro de timeout no log
+            // a cada pareamento (a versão anterior resolvia aos 56 s
+            // e a função era morta no meio — 11 erros de timeout nos
+            // logs). O observador cobre 42 s; o restante da
+            // confirmação fica por conta do "Verificar conexão".
+            setTimeout(resolve, 47_000);
           });
         } catch {
           // Observador de fundo nunca derruba a resposta.

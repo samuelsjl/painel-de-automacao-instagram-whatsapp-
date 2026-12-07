@@ -16,6 +16,7 @@ export async function POST() {
     // tentativas (a 2ª cobre o reinício pós-pareamento), então 30 s
     // por tentativa estouraria o limite de 60 s da função.
     const { connected, loggedOut } = await checkWhatsAppConnection(15_000);
+    console.log(`[whatsapp] verify: connected=${connected} loggedOut=${loggedOut}`);
     if (connected) {
       db.settings.whatsappStatus = 'conectado';
       db.settings.whatsappPhoneCode = null;
