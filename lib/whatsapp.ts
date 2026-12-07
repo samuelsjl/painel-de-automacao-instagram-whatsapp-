@@ -193,6 +193,18 @@ export async function requestPairingCode(phoneDigits: string): Promise<{
   if (phone.length < 10) throw new PairingError('Informe o número de WhatsApp com DDD.');
   const fullPhone = phone.startsWith('55') ? phone : `55${phone}`;
 
+  // Código antigo pendente (gerado e nunca digitado) trava o handshake:
+  // as três tentativas depois do primeiro código (21:31) falharam com o
+  // socket sem abrir, sempre com `pairingCode` + `me.id` persistidos.
+  // Identidade não registrada com código pendente = descartar e começar
+  // uma identidade limpa, exatamente como na primeira tentativa, que
+  // funcionou. Identidade registrada (pareamento concluído) nunca é
+  // descartada aqui.
+  await loadAuthFromBlob();
+  const pre = await useMultiFileAuthState(AUTH_DIR);
+  if (!pre.state.creds.registered && pre.state.creds.pairingCode) {
+    await clearWhatsAppAuth();
+  }
   const { sock, persist } = await openSocket();
   try {
     // Se as credenciais já estiverem registradas, não há código a pedir.
@@ -226,6 +238,9 @@ export async function requestPairingCode(phoneDigits: string): Promise<{
       }),
     ]).catch((e: unknown) => {
       if (e instanceof PairingError) throw e;
+      // Loga o erro real no log da Vercel para diagnosticar a próxima
+      // falha — sem isso só veríamos "CONNECTION_FAILED".
+      console.error('[whatsapp] requestPairingCode falhou:', e instanceof Error ? e.message : String(e));
       throw new PairingError('CONNECTION_FAILED');
     });
     const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();

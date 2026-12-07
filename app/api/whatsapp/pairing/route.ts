@@ -105,6 +105,7 @@ export async function POST(req: Request) {
     const db3 = await loadDb();
     logActivity(db3, 'whatsapp', `Falha ao gerar o código de pareamento: ${pairingErrorMessage(e)}`);
     await saveDb(db3);
+    console.error('[whatsapp] pairing falhou:', e instanceof Error ? `${e.message} — ${e.stack ?? ''}` : String(e));
     return NextResponse.json({ error: pairingErrorMessage(e) }, { status: 502 });
   }
 }
