@@ -122,6 +122,7 @@ export default function Page() {
   // Estado do pareamento por código: nunca fica travado em "Gerando…".
   const [pairGenerating, setPairGenerating] = useState(false);
   const [pairCode, setPairCode] = useState<string | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
   const [pairExpiresAt, setPairExpiresAt] = useState<string | null>(null);
   const [pairError, setPairError] = useState('');
   const [contactSearch, setContactSearch] = useState('');
@@ -201,9 +202,31 @@ export default function Page() {
   // Progresso real da geração: antes ficava só "Gerando…" sem dizer
   // nada enquanto o servidor levava até 60 s (e morria no timeout).
   const [pairProgress, setPairProgress] = useState('');
+  // Copia o código de pareamento para a área de transferência.
+  // Funciona no celular também: tenta a Clipboard API e, se ela
+  // não estiver disponível, usa o fallback com textarea + execCommand.
+  const copyPairCode = async () => {
+    if (!pairCode) return;
+    try {
+      await navigator.clipboard.writeText(pairCode);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = pairCode;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch { /* ignora: o botão já avisa */ }
+      document.body.removeChild(ta);
+    }
+    setCodeCopied(true);
+    setTimeout(() => setCodeCopied(false), 2000);
+  };
+
   const generateCode = async () => {
     setPairGenerating(true);
     setPairError('');
+    setCodeCopied(false);
     setPairCode(null);
     setPairExpiresAt(null);
     setPairProgress('Conectando ao WhatsApp…');
@@ -290,6 +313,19 @@ export default function Page() {
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Não consegui remover o contato.');
     }
+  };
+
+  // Histórico de atividades: apagar tudo ou uma atividade só, sempre
+  // com confirmação. Não apaga perfis, grupos, vídeos, contatos nem
+  // agendamentos — só o histórico.
+  const clearActivity = async () => {
+    if (!window.confirm('Apagar todo o histórico de atividades? Perfis, grupos, vídeos, contatos e agendamentos não serão apagados.')) return;
+    await run(() => api('/api/activity', 'DELETE'), 'Histórico de atividades apagado.');
+  };
+
+  const removeActivity = async (id: number) => {
+    if (!window.confirm('Remover esta atividade do histórico?')) return;
+    await run(() => api(`/api/activity/${id}`, 'DELETE'), 'Atividade removida.');
   };
 
   const postNow = async (videoIds?: number[]) => {
@@ -413,11 +449,23 @@ export default function Page() {
               </button>
             </div>
             <h2>Atividades recentes</h2>
-            <ul className="list">
-              {dash.activity.slice(0, 8).map((a) => (
-                <li key={a.id} className="item"><span>{a.message}<small>{new Date(a.createdAt).toLocaleString('pt-BR')}</small></span></li>
-              ))}
-            </ul>
+            {dash.activity.length > 0 && (
+              <div className="row">
+                <button className="btn ghost" onClick={clearActivity}>Limpar histórico</button>
+              </div>
+            )}
+            {dash.activity.length === 0 ? (
+              <p className="muted">Nenhuma atividade registrada.</p>
+            ) : (
+              <ul className="list">
+                {dash.activity.slice(0, 8).map((a) => (
+                  <li key={a.id} className="item">
+                    <span>{a.message}<small>{new Date(a.createdAt).toLocaleString('pt-BR')}</small></span>
+                    <button className="btn ghost" onClick={() => removeActivity(a.id)} title="Remover esta atividade">✕</button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </>
       )}
@@ -457,6 +505,10 @@ export default function Page() {
                 {pairCode && !pairExpired && pairRemaining !== null && (
                   <>
                     <div className="code">{pairCode}</div>
+                    <div className="row" style={{ justifyContent: 'center' }}>
+                      <button className="btn" onClick={copyPairCode}>{codeCopied ? '✓ Código copiado' : 'Copiar código'}</button>
+                    </div>
+                    {codeCopied && <p style={{ textAlign: 'center', color: '#7ee2a8', fontWeight: 800 }}>Código copiado — cole no WhatsApp do celular.</p>}
                     <p style={{ textAlign: 'center', fontWeight: 800 }}>
                       Válido por {Math.floor(pairRemaining / 60)}:{String(pairRemaining % 60).padStart(2, '0')} — digite agora no WhatsApp do celular.
                     </p>
