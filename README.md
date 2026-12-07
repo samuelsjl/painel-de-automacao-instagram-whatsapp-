@@ -83,8 +83,20 @@ sem planos. Um único dono: Instagram `@magaobombado`.
   contadores, e o botão **Baixar** só entrega o arquivo depois que o
   agente baixa a mídia e salva `videoUrl`/`thumbnailUrl` (antes
   disso, ele avisa que o arquivo ainda não foi baixado).
-- O pareamento por código/QR é registrado aqui; o código é gerado
-  pela sessão do WhatsApp Web do agente de pareamento e expira rápido.
+- **Pareamento do WhatsApp dentro do painel da Vercel:** o botão
+  "Gerar código" chama `POST /api/whatsapp/pairing`, que gera o código
+  real do WhatsApp Web por número de telefone usando Baileys
+  (`@whiskeysockets/baileys` — protocolo do WhatsApp Web por
+  websocket, sem navegador e sem API paga). O código aparece na tela
+  com contagem regressiva de ~60 s; em segundo plano o socket fica
+  aberto esperando o celular digitar o código e marca "conectado"
+  sozinho, e o botão "Verificar conexão" (`POST /api/whatsapp/verify`)
+  reconecta com as credenciais persistidas e confirma de verdade. As
+  credenciais da sessão ficam em arquivos `wa-auth-*` no Vercel Blob
+  (nunca são devolvidas por nenhuma API). Se o WhatsApp não responder,
+  a tela mostra o erro e o botão "Tentar de novo" — nunca fica travada
+  em "Gerando…". O QR Code continua dependendo da sessão do agente.
+- O código de pareamento vale cerca de 1 minuto: gere e digite na hora.
 
 ## Desenvolvimento
 

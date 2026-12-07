@@ -10,7 +10,7 @@ type Dash = {
     automationEnabled: boolean; checkIntervalMinutes: number; instagramConnected: boolean;
     instagramUsername: string | null; lastCheckAt: string | null;
     whatsappPairingMethod: 'qr' | 'phone'; whatsappPhone: string | null;
-    whatsappPhoneCode: string | null; whatsappPhoneCodeAt: string | null;
+    whatsappPhoneCode: string | null; whatsappPhoneCodeAt: string | null; whatsappPhoneCodeExpiresAt: string | null;
     whatsappQrAt: string | null; whatsappQrUrl: string | null; whatsappStatus: string;
   };
   setup: { automationOn: boolean; completed: number; hasGroup: boolean; hasProfile: boolean; instagramConnected: boolean; total: number; whatsappConnected: boolean };
@@ -118,6 +118,14 @@ export default function Page() {
   const [igUser, setIgUser] = useState('');
   const [phone, setPhone] = useState('88994093288');
   const [pairMethod, setPairMethod] = useState<'phone' | 'qr'>('phone');
+  // Estado do pareamento por código: nunca fica travado em "Gerando…".
+  const [pairGenerating, setPairGenerating] = useState(false);
+  const [pairCode, setPairCode] = useState<string | null>(null);
+  const [pairExpiresAt, setPairExpiresAt] = useState<string | null>(null);
+  const [pairError, setPairError] = useState('');
+  const [now, setNow] = useState(() => Date.now());
+  const pairRemaining = pairExpiresAt ? Math.max(0, Math.floor((new Date(pairExpiresAt).getTime() - now) / 1000)) : null;
+  const pairExpired = pairCode !== null && pairRemaining === 0;
   const [selected, setSelected] = useState<number[]>([]);
   const [schedGroups, setSchedGroups] = useState<number[]>([]);
   const [schedTimes, setSchedTimes] = useState('');
@@ -143,10 +151,73 @@ export default function Page() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Relógio da contagem regressiva do código (1 s).
+  useEffect(() => {
+    if (!pairExpiresAt) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [pairExpiresAt]);
+
+  // Enquanto aguarda pareamento, atualiza o painel a cada 5 s: o
+  // servidor marca "conectado" sozinho quando o código é digitado.
+  useEffect(() => {
+    if (dash?.settings.whatsappStatus !== 'aguardando_pareamento') return;
+    const t = setInterval(() => { void load(); }, 5000);
+    return () => clearInterval(t);
+  }, [dash?.settings.whatsappStatus, load]);
+
+  // Se o código já existir no banco (ex.: gerado e a página recarregou),
+  // mostra ele com a contagem regressiva.
+  useEffect(() => {
+    const s = dash?.settings;
+    if (s?.whatsappPhoneCode && s.whatsappPhoneCodeExpiresAt) {
+      setPairCode(s.whatsappPhoneCode);
+      setPairExpiresAt(s.whatsappPhoneCodeExpiresAt);
+    }
+  }, [dash?.settings.whatsappPhoneCode, dash?.settings.whatsappPhoneCodeExpiresAt]);
+
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     setErr(''); setMsg('');
     try { await fn(); setMsg(okMsg); await load(); }
     catch (e) { setErr(e instanceof Error ? e.message : 'Erro.'); }
+  };
+
+  const generateCode = async () => {
+    setPairGenerating(true);
+    setPairError('');
+    setPairCode(null);
+    setPairExpiresAt(null);
+    setErr('');
+    setMsg('');
+    try {
+      const r = await api('/api/whatsapp/pairing', 'POST', { method: 'phone', phone });
+      if (r.status === 'conectado') {
+        setMsg('WhatsApp já está pareado.');
+      } else if (r.code) {
+        setPairCode(r.code);
+        setPairExpiresAt(r.expiresAt ?? null);
+        setMsg('Código gerado — digite agora no WhatsApp do celular.');
+      } else {
+        setMsg(r.message || 'Pareamento iniciado.');
+      }
+      await load();
+    } catch (e) {
+      setPairError(e instanceof Error ? e.message : 'Não consegui gerar o código. Tente de novo.');
+    } finally {
+      setPairGenerating(false);
+    }
+  };
+
+  const verifyConnection = async () => {
+    setErr('');
+    setMsg('');
+    try {
+      const r = await api('/api/whatsapp/verify', 'POST');
+      setMsg(r.message || (r.connected ? 'WhatsApp conectado.' : 'Ainda não pareado.'));
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Não consegui verificar a conexão. Tente de novo.');
+    }
   };
 
   const refreshFeed = async (username: string) => {
@@ -270,15 +341,35 @@ export default function Page() {
             </div>
             {pairMethod === 'phone' ? (
               <>
-                <p>Ideal pra quem está <b>só com o celular</b>: o painel gera um código de 8 caracteres aqui. Você digita esse código no seu WhatsApp em <i>Aparelhos conectados → Conectar um aparelho → Conectar com número de telefone</i>.</p>
+                <p>Ideal pra quem está <b>só com o celular</b>: o painel gera um código de 8 caracteres aqui mesmo, na hora. Você digita esse código no seu WhatsApp em <i>Aparelhos conectados → Conectar um aparelho → Conectar com número de telefone</i>.</p>
                 <div className="row">
                   <input type="text" placeholder="Seu número de WhatsApp (com DDD)" value={phone} onChange={(e) => setPhone(e.target.value)} />
-                  <button className="btn" onClick={() => run(() => api('/api/whatsapp/pairing', 'POST', { method: 'phone', phone }), 'Pareamento por código iniciado. Aguarde o código aparecer abaixo.')}>Gerar código</button>
+                  <button className="btn" onClick={generateCode} disabled={pairGenerating}>{pairGenerating ? 'Gerando…' : 'Gerar código'}</button>
                 </div>
-                {s?.whatsappPhoneCode ? (
-                  <div className="code">{s.whatsappPhoneCode}</div>
-                ) : (
-                  <p className="muted">Gerando seu código… ele aparece aqui mesmo, nesta tela, em alguns segundos. Não feche o painel.</p>
+                {pairGenerating && <p className="muted">Gerando seu código… isso leva alguns segundos. Não feche o painel.</p>}
+                {pairError && (
+                  <div>
+                    <p style={{ color: '#ffb4b4' }}>{pairError}</p>
+                    <button className="btn" onClick={generateCode}>Tentar de novo</button>
+                  </div>
+                )}
+                {pairCode && !pairExpired && pairRemaining !== null && (
+                  <>
+                    <div className="code">{pairCode}</div>
+                    <p style={{ textAlign: 'center', fontWeight: 800 }}>
+                      Válido por {Math.floor(pairRemaining / 60)}:{String(pairRemaining % 60).padStart(2, '0')} — digite agora no WhatsApp do celular.
+                    </p>
+                    <p className="muted" style={{ textAlign: 'center' }}>Depois de digitar, toque em “Verificar conexão” abaixo para confirmar.</p>
+                  </>
+                )}
+                {pairExpired && (
+                  <div>
+                    <p style={{ color: '#ffb4b4' }}>O código expirou (vale cerca de 1 minuto). Gere outro e digite na hora.</p>
+                    <button className="btn" onClick={generateCode}>Gerar outro código</button>
+                  </div>
+                )}
+                {!pairGenerating && !pairError && !pairCode && (
+                  <p className="muted">Clique em “Gerar código” — o código aparece aqui mesmo, nesta tela, em alguns segundos.</p>
                 )}
               </>
             ) : (
@@ -291,9 +382,10 @@ export default function Page() {
               </>
             )}
             <div className="row">
-              <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { whatsappStatus: 'conectado' }), 'WhatsApp marcado como conectado.')}>Já digitei o código — conectado</button>
+              <button className="btn" onClick={verifyConnection}>Verificar conexão</button>
               <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { whatsappStatus: 'desconectado' }), 'WhatsApp desconectado.')}>Desconectar WhatsApp</button>
             </div>
+            <p className="muted">“Verificar conexão” confere de verdade se o WhatsApp aceitou o código — não marca como conectado sem confirmar.</p>
           </div>
         </>
       )}

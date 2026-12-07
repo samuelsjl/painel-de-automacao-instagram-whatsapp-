@@ -23,6 +23,7 @@ export interface Settings {
   whatsappPhone: string | null;
   whatsappPhoneCode: string | null;
   whatsappPhoneCodeAt: string | null;
+  whatsappPhoneCodeExpiresAt: string | null;
   whatsappQrAt: string | null;
   whatsappQrUrl: string | null;
   whatsappStatus: WhatsappStatus;
@@ -152,6 +153,7 @@ export function seedDb(): Db {
       whatsappPhone: '88994093288',
       whatsappPhoneCode: null,
       whatsappPhoneCodeAt: null,
+      whatsappPhoneCodeExpiresAt: null,
       whatsappQrAt: '2026-12-07T20:07:46.293Z',
       whatsappQrUrl: null,
       whatsappStatus: 'aguardando_pareamento',
