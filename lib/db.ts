@@ -46,6 +46,22 @@ export interface WaGroup {
   createdAt: string;
 }
 
+// Contato salvo no painel (depois que o WhatsApp está conectado):
+// - source 'grupo': participante de um grupo do WhatsApp (sincronizado
+//   pelo Baileys — nome e número vindos do grupo);
+// - source 'manual': cadastrado à mão no painel.
+// O WhatsApp Web não expõe a agenda do celular: os contatos do
+// WhatsApp que aparecem aqui são os participantes dos grupos e os
+// cadastrados manualmente — não há como ler a agenda do telefone.
+export interface Contact {
+  id: number;
+  name: string;
+  phone: string;
+  source: 'grupo' | 'manual';
+  groupName: string | null;
+  createdAt: string;
+}
+
 export interface Video {
   id: number;
   instagramPostId: string;
@@ -83,6 +99,7 @@ export interface Db {
   settings: Settings;
   profiles: Profile[];
   groups: WaGroup[];
+  contacts: Contact[];
   videos: Video[];
   scheduledPosts: ScheduledPost[];
   activity: ActivityEntry[];
@@ -160,6 +177,7 @@ export function seedDb(): Db {
     },
     profiles: [],
     groups: [],
+    contacts: [],
     videos: seedVideos(),
     scheduledPosts: [],
     activity: [
@@ -223,6 +241,7 @@ function normalize(db: Partial<Db>): Db {
     settings: { ...seed.settings, ...(db.settings ?? {}) },
     profiles: db.profiles ?? [],
     groups: db.groups ?? [],
+    contacts: (db as Db).contacts ?? [],
     videos: db.videos ?? [],
     scheduledPosts: (db as Db).scheduledPosts ?? [],
     activity: db.activity ?? [],
@@ -270,6 +289,7 @@ export function dashboardView(db: Db) {
   return {
     activity: db.activity,
     counts: {
+      contacts: db.contacts.length,
       groups: db.groups.length,
       groupsEnabled: db.groups.filter((g) => g.enabled).length,
       pending,
@@ -280,6 +300,7 @@ export function dashboardView(db: Db) {
       videos: db.videos.length,
     },
     groups: db.groups,
+    contacts: db.contacts,
     profiles: db.profiles,
     settings: db.settings,
     setup: {

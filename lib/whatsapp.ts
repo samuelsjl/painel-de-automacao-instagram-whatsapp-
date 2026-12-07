@@ -348,6 +348,93 @@ export async function checkWhatsAppConnection(timeoutMs = 25_000): Promise<{
   }
 }
 
+// Sincroniza os contatos do WhatsApp: lê todos os grupos em que a
+// conta participa (groupFetchAllParticipating) e salva os participantes
+// de cada grupo (nome + número) e os próprios grupos. Exige a sessão
+// pareada — sem pareamento, devolve { connected: false } e quem chama
+// mostra o erro, sem inventar contatos.
+export interface SyncedContact {
+  name: string;
+  phone: string;
+  groupName: string;
+}
+
+export interface SyncedGroup {
+  name: string;
+  memberCount: number;
+}
+
+export async function syncWhatsAppContacts(): Promise<{
+  connected: boolean;
+  groups: SyncedGroup[];
+  contacts: SyncedContact[];
+}> {
+  const { sock, persist } = await openSocket();
+  try {
+    const creds = (sock.authState as { creds: AuthenticationCreds }).creds;
+    if (!creds.registered) {
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      return { connected: false, groups: [], contacts: [] };
+    }
+    const state = await waitForConnection(sock, 25_000);
+    if (state !== 'open') {
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      return { connected: false, groups: [], contacts: [] };
+    }
+    const all = await Promise.race([
+      sock.groupFetchAllParticipating(),
+      sleep(20_000).then(() => {
+        throw new PairingError('TIMEOUT');
+      }),
+    ]).catch((e: unknown) => {
+      if (e instanceof PairingError) throw e;
+      throw new PairingError('CONNECTION_FAILED');
+    });
+    const groups: SyncedGroup[] = [];
+    const contacts: SyncedContact[] = [];
+    const seen = new Set<string>();
+    for (const meta of Object.values(all)) {
+      const groupName = String((meta as { subject?: string }).subject ?? '').trim();
+      if (!groupName) continue;
+      const participants = Array.isArray((meta as { participants?: unknown[] }).participants)
+        ? ((meta as { participants?: unknown[] }).participants as Array<{ id?: string; notify?: string }>)
+        : [];
+      const members = participants.filter((p) => typeof p.id === 'string' && p.id.endsWith('@s.whatsapp.net'));
+      groups.push({ name: groupName, memberCount: members.length });
+      for (const p of members) {
+        const phone = p.id!.replace('@s.whatsapp.net', '').replace(/\D/g, '');
+        const key = `${groupName}|${phone}`;
+        if (!phone || seen.has(key)) continue;
+        seen.add(key);
+        contacts.push({ name: (p.notify ?? '').trim() || phone, phone, groupName });
+      }
+    }
+    await persist();
+    try {
+      sock.end(undefined);
+    } catch {
+      // ignore
+    }
+    return { connected: true, groups, contacts };
+  } catch (e) {
+    try {
+      sock.end(undefined);
+    } catch {
+      // ignore
+    }
+    if (e instanceof PairingError) throw e;
+    throw new PairingError('CONNECTION_FAILED');
+  }
+}
+
 export function pairingErrorMessage(e: unknown): string {
   if (e instanceof PairingError) {
     switch (e.message) {

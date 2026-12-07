@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 type Dash = {
   activity: { id: number; kind: string; message: string; createdAt: string }[];
-  counts: { groups: number; groupsEnabled: number; pending: number; posted: number; profiles: number; profilesEnabled: number; scheduled: number; videos: number };
+  counts: { contacts: number; groups: number; groupsEnabled: number; pending: number; posted: number; profiles: number; profilesEnabled: number; scheduled: number; videos: number };
+  contacts: { id: number; name: string; phone: string; source: 'grupo' | 'manual'; groupName: string | null; createdAt: string }[];
   groups: { id: number; name: string; enabled: boolean }[];
   profiles: { id: number; username: string; enabled: boolean; includeReels: boolean; includeStories: boolean; includeVideoPosts: boolean }[];
   settings: {
@@ -123,6 +124,10 @@ export default function Page() {
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [pairExpiresAt, setPairExpiresAt] = useState<string | null>(null);
   const [pairError, setPairError] = useState('');
+  const [contactSearch, setContactSearch] = useState('');
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [syncingContacts, setSyncingContacts] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const pairRemaining = pairExpiresAt ? Math.max(0, Math.floor((new Date(pairExpiresAt).getTime() - now) / 1000)) : null;
   const pairExpired = pairCode !== null && pairRemaining === 0;
@@ -205,6 +210,47 @@ export default function Page() {
       setPairError(e instanceof Error ? e.message : 'Não consegui gerar o código. Tente de novo.');
     } finally {
       setPairGenerating(false);
+    }
+  };
+
+  const syncContacts = async () => {
+    setSyncingContacts(true);
+    setErr('');
+    setMsg('');
+    try {
+      const r = await api('/api/whatsapp/contacts/sync', 'POST');
+      setMsg(`Sincronizado: ${r.contactsFound} contato(s) em ${r.groupsFound} grupo(s) — ${r.addedContacts} novo(s) salvo(s), ${r.addedGroups} grupo(s) novo(s).`);
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Não consegui sincronizar os contatos. Tente de novo.');
+    } finally {
+      setSyncingContacts(false);
+    }
+  };
+
+  const addContact = async () => {
+    setErr('');
+    setMsg('');
+    try {
+      await api('/api/contacts', 'POST', { name: contactName, phone: contactPhone });
+      setMsg('Contato salvo no painel.');
+      setContactName('');
+      setContactPhone('');
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Não consegui salvar o contato.');
+    }
+  };
+
+  const removeContact = async (id: number) => {
+    setErr('');
+    setMsg('');
+    try {
+      await api(`/api/contacts/${id}`, 'DELETE');
+      setMsg('Contato removido.');
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Não consegui remover o contato.');
     }
   };
 
@@ -386,6 +432,49 @@ export default function Page() {
               <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { whatsappStatus: 'desconectado' }), 'WhatsApp desconectado.')}>Desconectar WhatsApp</button>
             </div>
             <p className="muted">“Verificar conexão” confere de verdade se o WhatsApp aceitou o código — não marca como conectado sem confirmar.</p>
+          </div>
+          <div className="panel">
+            <h2>Contatos do WhatsApp <span className="badge">{dash.counts.contacts} salvo(s)</span></h2>
+            <p>Depois que o WhatsApp está conectado, dá pra salvar e ver os contatos dos grupos e os contatos do WhatsApp aqui no painel — nome e número, com busca e opção de remover. O WhatsApp Web não expõe a agenda do celular: os contatos sincronizados são os participantes dos seus grupos; contatos avulsos você cadastra à mão.</p>
+            <div className="row">
+              <button className="btn" onClick={syncContacts} disabled={syncingContacts || s?.whatsappStatus !== 'conectado'}>
+                {syncingContacts ? 'Sincronizando…' : '🔄 Sincronizar contatos dos grupos'}
+              </button>
+              {s?.whatsappStatus !== 'conectado' && <span className="muted">Conecte o WhatsApp acima para sincronizar os contatos dos grupos.</span>}
+            </div>
+            <div className="row">
+              <input type="text" placeholder="Buscar por nome, número ou grupo" value={contactSearch} onChange={(e) => setContactSearch(e.target.value)} style={{ minWidth: 260 }} />
+            </div>
+            <div className="row">
+              <input type="text" placeholder="Nome do contato" value={contactName} onChange={(e) => setContactName(e.target.value)} />
+              <input type="text" placeholder="Número com DDD" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
+              <button className="btn" onClick={addContact} disabled={!contactName.trim() || !contactPhone.trim()}>Salvar contato</button>
+            </div>
+            <ul className="list">
+              {dash.contacts
+                .filter((c) => {
+                  const q = contactSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return c.name.toLowerCase().includes(q) || c.phone.includes(q.replace(/\D/g, '')) || (c.groupName ?? '').toLowerCase().includes(q);
+                })
+                .slice(0, 100)
+                .map((c) => (
+                  <li key={c.id} className="item">
+                    <span>
+                      <b>{c.name}</b> — {c.phone}
+                      <small>{c.source === 'grupo' ? `Grupo: ${c.groupName ?? '—'}` : 'Cadastrado manualmente'}</small>
+                    </span>
+                    <button className="btn ghost" onClick={() => removeContact(c.id)}>Remover</button>
+                  </li>
+                ))}
+              {dash.contacts.length === 0 && <li className="item">Nenhum contato salvo ainda. Sincronize os contatos dos grupos ou cadastre um à mão.</li>}
+              {dash.contacts.length > 0 && dash.contacts.filter((c) => {
+                const q = contactSearch.trim().toLowerCase();
+                if (!q) return true;
+                return c.name.toLowerCase().includes(q) || c.phone.includes(q.replace(/\D/g, '')) || (c.groupName ?? '').toLowerCase().includes(q);
+              }).length === 0 && <li className="item">Nenhum contato encontrado para essa busca.</li>}
+            </ul>
+            <p className="muted">Grupos novos encontrados na sincronização entram como pausados em Conteúdo — ative só os que você quer usar como destino de postagem.</p>
           </div>
         </>
       )}
