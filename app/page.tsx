@@ -14,7 +14,7 @@ type Dash = {
     whatsappQrAt: string | null; whatsappQrUrl: string | null; whatsappStatus: string;
   };
   setup: { automationOn: boolean; completed: number; hasGroup: boolean; hasProfile: boolean; instagramConnected: boolean; total: number; whatsappConnected: boolean };
-  videos: { id: number; instagramPostId: string; sourceUsername: string; postUrl: string; caption: string; status: string; mediaType: string; videoUrl: string | null; thumbnailUrl: string | null }[];
+  videos: { id: number; instagramPostId: string; sourceUsername: string; postUrl: string; caption: string; status: string; mediaType: string; videoUrl: string | null; thumbnailUrl: string | null; profilePictureUrl: string | null; likes: number | null; comments: number | null; postCreatedAt: string | null }[];
   scheduledPosts: { id: number; videoId: number; groupIds: number[]; scheduledAt: string; status: string }[];
 };
 
@@ -49,6 +49,25 @@ input[type=text],input[type=number]{background:#0e241d;border:1px solid rgba(255
 .code{font-size:34px;letter-spacing:2px;font-weight:900;text-align:center;border:2px solid #25D366;border-radius:18px;padding:16px;margin:14px 0;background:rgba(37,211,102,.08)}
 .muted{opacity:.75;font-size:13px}
 .check{line-height:1.9}
+.feed{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;margin-top:12px}
+.feedcard{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:18px;overflow:hidden;box-shadow:0 14px 30px rgba(0,0,0,.35);transition:transform .2s}
+.feedcard:hover{transform:translateY(-3px)}
+.feedcard.sel{outline:3px solid #25D366}
+.feedhead{display:flex;gap:10px;align-items:center;padding:12px 12px 0}
+.avatar{position:relative;width:42px;height:42px;border-radius:50%;background:linear-gradient(120deg,#833AB4,#E1306C,#F77737);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:18px;color:#fff;flex:none;overflow:hidden}
+.avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.feedhead b{font-size:14px}
+.feedhead small{opacity:.75;display:block;font-size:12px}
+.media{position:relative;margin:12px 12px 0;height:150px;border-radius:14px;background:linear-gradient(135deg,#833AB4,#E1306C 55%,#F77737);display:flex;align-items:center;justify-content:center;overflow:hidden}
+.media .play{font-size:44px;text-shadow:0 4px 16px rgba(0,0,0,.5)}
+.media .type{position:absolute;top:8px;right:8px;background:rgba(0,0,0,.65);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800}
+.media .check{position:absolute;top:8px;left:8px;width:22px;height:22px;accent-color:#25D366}
+.media img.thumb{width:100%;height:100%;object-fit:cover}
+.feedbody{padding:12px}
+.feedbody .cap{font-size:14px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin:0 0 6px}
+.feedbody small{opacity:.8;display:block;line-height:1.5}
+.feedactions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.feedactions .btn,.feedactions .btn.ghost{padding:9px 14px;font-size:13px}
 `;
 
 async function api(path: string, method = 'GET', body?: unknown) {
@@ -97,6 +116,25 @@ export default function Page() {
     setErr(''); setMsg('');
     try { await fn(); setMsg(okMsg); await load(); }
     catch (e) { setErr(e instanceof Error ? e.message : 'Erro.'); }
+  };
+
+  const refreshFeed = async (username: string) => {
+    setErr(''); setMsg('');
+    try {
+      const r = await api('/api/feed', 'POST', { username });
+      setMsg(r.message || 'Busca do feed solicitada.');
+      await load();
+    } catch (e) { setErr(e instanceof Error ? e.message : 'Erro.'); }
+  };
+
+  const downloadVideo = async (v: Dash['videos'][number]) => {
+    setErr(''); setMsg('');
+    if (v.videoUrl || v.thumbnailUrl) { window.open(`/api/videos/${v.id}/download`, '_blank'); return; }
+    try {
+      const res = await fetch(`/api/videos/${v.id}/download`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Arquivo ainda não baixado.');
+    } catch (e) { setErr(e instanceof Error ? e.message : 'Arquivo ainda não baixado.'); }
   };
 
   const s = dash?.settings;
@@ -254,35 +292,60 @@ export default function Page() {
             </ul>
           </div>
           <div className="panel">
-            <h2>Biblioteca de conteúdos por perfil</h2>
-            <p>Depois de adicionar um perfil, todos os conteúdos dele aparecem aqui. Selecione vários itens para baixar ou postar manualmente, ou agende a postagem automática nos horários que você definir.</p>
+            <h2>Feed do Instagram por perfil</h2>
+            <p>Assim que você adiciona um perfil, o feed dele aparece aqui mesmo, em tempo real: vídeos, Reels e posts, com miniatura, tipo, legenda e data — como um feed do Instagram dentro do painel. Selecione os que quiser e baixe ali mesmo, poste manualmente ou agende.</p>
             {dash.profiles.length === 0 && <p>Nenhum perfil monitorado ainda — adicione um @ acima. Exemplo: @allefdosgemeos, com Reels, Stories e Posts com vídeo ativos.</p>}
             {dash.profiles.map((p) => {
-              const items = dash.videos.filter((v) => v.sourceUsername === p.username);
+              const items = dash.videos
+                .filter((v) => v.sourceUsername === p.username)
+                .sort((a, b) => +new Date(b.postCreatedAt ?? '') - +new Date(a.postCreatedAt ?? ''));
+              const first = items[0];
               return (
-                <div key={p.id} style={{ marginTop: 14 }}>
-                  <h3 style={{ margin: '6px 0' }}>📁 @{p.username} — {items.length} conteúdo(s)</h3>
-                  {items.length === 0 && <p className="muted">Nenhum conteúdo salvo ainda deste perfil. Use “Adicionar conteúdo por link” abaixo ou aguarde a próxima verificação.</p>}
-                  <ul className="list">
+                <div key={p.id} style={{ marginTop: 18 }}>
+                  <div className="row" style={{ margin: 0 }}>
+                    <span className="avatar">
+                      {p.username[0].toUpperCase()}
+                      {first?.profilePictureUrl && <img src={first.profilePictureUrl} alt="" onError={(e) => e.currentTarget.remove()} />}
+                    </span>
+                    <span><b style={{ fontSize: 17 }}>@{p.username}</b><small style={{ display: 'block', opacity: .8 }}>{items.length} conteúdo(s) no feed · Reels {p.includeReels ? '✅' : '—'} · Stories {p.includeStories ? '✅' : '—'} · Vídeos {p.includeVideoPosts ? '✅' : '—'}</small></span>
+                    <button className="btn ig" onClick={() => refreshFeed(p.username)}>🔄 Atualizar feed</button>
+                  </div>
+                  {items.length === 0 && <p className="muted">Feed ainda vazio — clique em “Atualizar feed” para buscar os conteúdos de @{p.username} agora (o agente lê o Instagram e traz os posts para cá).</p>}
+                  <div className="feed">
                     {items.map((v) => (
-                      <li key={v.id} className="item">
-                        <span>
+                      <article key={v.id} className={selected.includes(v.id) ? 'feedcard sel' : 'feedcard'}>
+                        <div className="feedhead">
+                          <span className="avatar">
+                            {v.sourceUsername[0].toUpperCase()}
+                            {v.profilePictureUrl && <img src={v.profilePictureUrl} alt="" onError={(e) => e.currentTarget.remove()} />}
+                          </span>
+                          <span><b>@{v.sourceUsername}</b><small>{v.postCreatedAt ? new Date(v.postCreatedAt).toLocaleString('pt-BR') : 'data não informada'}</small></span>
+                        </div>
+                        <div className="media">
                           <input
+                            className="check"
                             type="checkbox"
                             checked={selected.includes(v.id)}
                             onChange={(e) => setSelected(e.target.checked ? [...selected, v.id] : selected.filter((id) => id !== v.id))}
-                          />{' '}
-                          <b>{v.mediaType === 'image' ? '🖼️ PNG' : '🎬 MP4'} — @{v.sourceUsername}</b>
-                          <small>{v.caption || '(sem legenda)'}</small>
-                          <small><a href={v.postUrl} target="_blank" rel="noreferrer">{v.postUrl}</a> · status: {v.status}</small>
-                        </span>
-                        <span>
-                          <a className="btn ghost" href={`/api/videos/${v.id}/download`} target="_blank" rel="noreferrer" style={{ textDecoration: 'none', padding: '12px 20px' }}>Baixar</a>{' '}
-                          <button className="btn ghost" onClick={() => run(() => api('/api/post', 'POST', { videoIds: [v.id] }), 'Conteúdo enviado para a fila de postagem.')}>Postar agora</button>
-                        </span>
-                      </li>
+                            aria-label="Selecionar conteúdo"
+                          />
+                          {v.thumbnailUrl
+                            ? <img className="thumb" src={v.thumbnailUrl} alt="" />
+                            : <span className="play">{v.mediaType === 'image' ? '🖼️' : '▶'}</span>}
+                          <span className="type">{v.postUrl.includes('/reel/') ? 'REEL' : 'POST'} · {v.mediaType === 'image' ? 'PNG' : 'MP4'}</span>
+                        </div>
+                        <div className="feedbody">
+                          <p className="cap">{v.caption || '(sem legenda)'}</p>
+                          <small>❤️ {v.likes ?? '—'} · 💬 {v.comments ?? '—'} · status: {v.status}</small>
+                          <small><a href={v.postUrl} target="_blank" rel="noreferrer">Abrir no Instagram ↗</a></small>
+                          <div className="feedactions">
+                            <button className="btn" onClick={() => downloadVideo(v)}>⬇ Baixar</button>
+                            <button className="btn ghost" onClick={() => run(() => api('/api/post', 'POST', { videoIds: [v.id] }), 'Conteúdo enviado para a fila de postagem.')}>Postar agora</button>
+                          </div>
+                        </div>
+                      </article>
                     ))}
-                  </ul>
+                  </div>
                 </div>
               );
             })}

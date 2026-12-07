@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS videos (
   media_type        VARCHAR(30) NOT NULL DEFAULT 'video',
   video_url         TEXT,
   thumbnail_url     TEXT,
+  profile_picture_url TEXT,
+  likes             INTEGER,
+  comments          INTEGER,
   post_created_at   TIMESTAMPTZ,
   status            VARCHAR(20) NOT NULL DEFAULT 'baixado'
     CHECK (status IN ('baixado','na_fila','postado','erro')),

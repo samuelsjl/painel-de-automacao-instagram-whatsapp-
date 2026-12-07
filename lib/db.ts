@@ -54,6 +54,9 @@ export interface Video {
   mediaType: string;
   videoUrl: string | null;
   thumbnailUrl: string | null;
+  profilePictureUrl: string | null;
+  likes: number | null;
+  comments: number | null;
   postCreatedAt: string | null;
   status: VideoStatus;
   createdAt: string;
@@ -87,6 +90,56 @@ export interface Db {
 const BLOB_KEY = 'painel-db-';
 const LOCAL_FILE = path.join('/tmp', 'painel-db.json');
 
+// Avatar do @allefdosgemeos, lido do Instagram em 2026-12-07 (URL do CDN do
+// Instagram; pode expirar — a UI mostra a inicial do @ como fallback).
+const ALLEF_AVATAR =
+  'https://scontent-lax3-1.cdninstagram.com/v/t51.82787-19/948426856_18659913598015854_1050185598059643935_n.jpg?stp=dst-jpg_s150x150_tt6&_nc_cat=1&ccb=7-5&_nc_sid=669407&_nc_ohc=BWKXaDNxVtYQ7kNvwFpsaLj&_nc_oc=Ado0ZGpCH5SBO5dgzxGcKRgKB14gdONWS6E62nvAR_ITtehyh8XXu2LZYPdT6mg2uzoS-CcNDHF8wdw8I3sKGZi0&_nc_zt=24&_nc_ht=scontent-lax3-1.cdninstagram.com&oh=00_AQX6C0wQhxE_NuTucomLYm1e_UpmLY3UYpZItpgItLwEuQ&oe=6B1CE7A4';
+
+const SEED_FETCHED_AT = '2026-12-07T20:26:34.835Z';
+
+// Biblioteca inicial: conteúdos REAIS de @allefdosgemeos lidos do Instagram
+// em 2026-12-07 via `instagram-cli posts --username allefdosgemeos
+// --post-types POST,REEL` (conta @magaobombado). Filtrados para o autor
+// @allefdosgemeos — o comando também devolve posts de contas relacionadas,
+// que foram descartados. videoUrl/thumbnailUrl ficam nulos até o agente
+// baixar o arquivo MP4/PNG de cada post; o postUrl é o link real do post.
+function seedVideos(): Video[] {
+  const rows: Array<[string, string, string, string, number, number]> = [
+    // [instagramPostId, postUrl, caption, postCreatedAt, likes, comments] — Reels
+    ['18455312569122265', 'https://www.instagram.com/reel/DgqRQn-u9q3/', 'Aqui é você quem manda 😎', '2026-12-07T12:19:32-03:00', 55, 0],
+    ['18124766719980828', 'https://www.instagram.com/reel/DgqAlK7u7vY/', 'METADE DO CAMINHO JÁ !', '2026-12-07T09:54:55-03:00', 188, 9],
+    ['17999957832109361', 'https://www.instagram.com/reel/Dgp36EkOuLW/', 'meus agradecimentos e parabéns @arielyoliveira7 obrigado pela as orações, obrigado pelo carinho! Deus abençoe imensamente ❤️🙌🏼 obrigado também por confiar em nosso trabalho ❤️', '2026-12-07T08:38:28-03:00', 1623, 75],
+    ['18123783871973650', 'https://www.instagram.com/reel/DgpjeDsu0VZ/', 'Parabéns ao @geovane_st lá de Feira Grande/AL que foi o grande contemplado aqui da gêmeos Brasil! Aqui só ganha, quem participa.', '2026-12-07T05:39:55-03:00', 417, 17],
+    ['18362616607170121', 'https://www.instagram.com/reel/DgpiV8CuTMx/', 'Vai fazer o que?', '2026-12-07T05:28:47-03:00', 413, 36],
+    ['17934294246424666', 'https://www.instagram.com/reel/DgpdkWjO33L/', 'Dá pra sentir a emoção só de ouvir ele contando como foi receber a notícia. Agora imagina se o próximo nome que o eu vou chamar for o teu🚀✅\n\nE aí, tá preparado pra ser o mais novo meio milionário do Brasil?\n\nVeja como participar e concorra a R$ 500 mil com a Gêmeos Brasil. Enquanto isso, conta aqui nos comentários: qual seria a primeira coisa que tu faria com meio milhão? 👇', '2026-12-07T04:49:59-03:00', 585, 41],
+    ['18135990994690310', 'https://www.instagram.com/reel/DgpZRzAuLDE/', 'CHEGOU SUA HORA', '2026-12-07T04:10:03-03:00', 203, 10],
+    ['18098536436680109', 'https://www.instagram.com/reel/DgnXz8QupdV/', 'AGORA E MEIOII MILHOOOO', '2026-12-06T09:18:40-03:00', 355, 16],
+    ['18018643550970704', 'https://www.instagram.com/reel/DgnWUg7uhxN/', 'Obrigado a todos pela confiança E credibilidade', '2026-12-06T09:05:19-03:00', 1117, 54],
+    ['18130660306924211', 'https://www.instagram.com/reel/DglvAOgO883/', '@dondiegostyle @diegoteixeiradd obrigado meu amigo', '2026-12-05T18:03:00-03:00', 830, 3],
+    // Posts (imagem/carrossel)
+    ['18102139880439412', 'https://www.instagram.com/p/DgoMUeIuwid/', 'Amém 🙏🏻', '2026-12-06T16:57:15-03:00', 1432, 50],
+    ['18113387060291560', 'https://www.instagram.com/p/Dglc4jLGHBj/', 'Expogirau com a gata 🫶🏻🩷', '2026-12-05T15:23:36-03:00', 11950, 47],
+    ['17915792433581871', 'https://www.instagram.com/p/DglbfWVugrk/', 'Barba cabelo e bigode aqui no @expogirau @parque_jose_de_messias_barros', '2026-12-05T15:12:37-03:00', 1941, 21],
+    ['18112227230195553', 'https://www.instagram.com/p/DglUIrrGLaz/', 'Vamo ali comemorar a taiba de 1º 🫶🏻', '2026-12-05T14:07:09-03:00', 769, 13],
+  ];
+  return rows.map(([instagramPostId, postUrl, caption, postCreatedAt, likes, comments], i) => ({
+    id: i + 1,
+    instagramPostId,
+    sourceUsername: 'allefdosgemeos',
+    postUrl,
+    caption,
+    mediaType: postUrl.includes('/reel/') ? 'video' : 'image',
+    videoUrl: null,
+    thumbnailUrl: null,
+    profilePictureUrl: ALLEF_AVATAR,
+    likes,
+    comments,
+    postCreatedAt,
+    status: 'na_fila' as VideoStatus,
+    createdAt: SEED_FETCHED_AT,
+  }));
+}
+
 export function seedDb(): Db {
   return {
     settings: {
@@ -105,9 +158,10 @@ export function seedDb(): Db {
     },
     profiles: [],
     groups: [],
-    videos: [],
+    videos: seedVideos(),
     scheduledPosts: [],
     activity: [
+      { id: 9, kind: 'video', message: 'Biblioteca inicial: 14 conteúdos reais de @allefdosgemeos lidos do Instagram (10 Reels + 4 posts, de 04 a 07/12/2026).', createdAt: '2026-12-07T20:26:34.835Z' },
       { id: 1, kind: 'whatsapp', message: 'Pareamento iniciado pelo painel — gerando o QR Code do WhatsApp Web.', createdAt: '2026-12-07T19:36:49.243Z' },
       { id: 2, kind: 'whatsapp', message: 'WhatsApp pareado e pronto para postar nos grupos.', createdAt: '2026-12-07T19:38:34.196Z' },
       { id: 3, kind: 'whatsapp', message: 'WhatsApp desconectado.', createdAt: '2026-12-07T19:38:37.006Z' },

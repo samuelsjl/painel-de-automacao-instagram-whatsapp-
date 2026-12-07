@@ -15,10 +15,20 @@ sem planos. Um único dono: Instagram `@magaobombado`.
 - Pareamento do WhatsApp dentro do painel, por código de 8 caracteres
   (ideal só com o celular) ou por QR Code — sem chave, sem API paga,
   usando a sessão do WhatsApp Web.
-- **Biblioteca de conteúdos por perfil:** ao adicionar um perfil (ex.:
-  `@allefdosgemeos`, com Reels, Stories e Posts com vídeo ativos), o
-  painel mostra todos os conteúdos dele, com download manual (PNG/MP4)
-  e postagem manual nos grupos.
+- **Feed do Instagram por perfil, em tempo real:** ao adicionar um
+  perfil (ex.: `@allefdosgemeos`, com Reels, Stories e Posts com vídeo
+  ativos), o feed dele aparece ali mesmo, na aba Conteúdo — vídeos,
+  Reels e posts com miniatura, tipo (REEL/POST), legenda, data,
+  curtidas e comentários, seleção múltipla e download ali mesmo. Não
+  há botão “Ver conteúdos” separado: o feed é a própria biblioteca.
+  A leitura é feita com os posts reais do Instagram
+  (`instagram-cli posts --username <perfil> --post-types POST,REEL`,
+  conta `@magaobombado`, filtrando só o autor do perfil) pelo agente
+  de verificação, que salva os conteúdos via `POST /api/videos`; o
+  painel exibe o feed a partir da biblioteca (`GET /api/feed`) e o
+  botão **Atualizar feed** (`POST /api/feed`) pede uma nova leitura.
+  A biblioteca inicial já vem com 14 conteúdos reais de
+  `@allefdosgemeos` lidos em 2026-12-07 (10 Reels + 4 posts).
 - **Seleção múltipla + agendamento:** marque vários itens (ex.: 5 Reels
   ou posts), escolha os grupos e os horários — na hora marcada o
   sistema posta no grupo com descrição e link. O usuário também pode
@@ -60,6 +70,15 @@ sem planos. Um único dono: Instagram `@magaobombado`.
   sozinho não tem credencial da Meta nem sessão de navegador para
   baixar vídeos ou abrir o WhatsApp Web — sem essas credenciais, a
   verificação registra o check e devolve os vídeos já salvos.
+- **Feed:** a leitura dos posts é feita pelo agente com
+  `instagram-cli posts --username <perfil> --post-types POST,REEL`
+  (o comando devolve também posts de contas relacionadas — o painel
+  só mostra os do autor do perfil). A saída do Instagram não traz
+  URL direta do arquivo MP4/PNG nem da miniatura do post: o cartão
+  do feed mostra o avatar do perfil, o tipo, a legenda, a data e os
+  contadores, e o botão **Baixar** só entrega o arquivo depois que o
+  agente baixa a mídia e salva `videoUrl`/`thumbnailUrl` (antes
+  disso, ele avisa que o arquivo ainda não foi baixado).
 - O pareamento por código/QR é registrado aqui; o código é gerado
   pela sessão do WhatsApp Web do agente de pareamento e expira rápido.
 
