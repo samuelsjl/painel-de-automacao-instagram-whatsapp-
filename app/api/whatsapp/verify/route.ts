@@ -12,7 +12,10 @@ export const maxDuration = 60;
 export async function POST() {
   const db = await loadDb();
   try {
-    const { connected, loggedOut } = await checkWhatsAppConnection(30_000);
+    // 15 s por tentativa: checkWhatsAppConnection já faz até 2
+    // tentativas (a 2ª cobre o reinício pós-pareamento), então 30 s
+    // por tentativa estouraria o limite de 60 s da função.
+    const { connected, loggedOut } = await checkWhatsAppConnection(15_000);
     if (connected) {
       db.settings.whatsappStatus = 'conectado';
       db.settings.whatsappPhoneCode = null;

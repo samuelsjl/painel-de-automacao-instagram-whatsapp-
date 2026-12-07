@@ -59,19 +59,43 @@ function sleep(ms: number) {
 
 // --- Persistência das credenciais no Blob (ou só /tmp em dev) ---
 
-async function loadAuthFromBlob(): Promise<void> {
+// Cache em memória da última carga do Blob: numa instância quente da
+// Vercel (/tmp persiste entre invocações), recarregar o Blob a cada
+// chamada custava segundos e, somado às esperas do socket, estourava
+// o limite de 60 s da função — foi o que travou a geração do código
+// em 2026-12-07 (10 timeouts seguidos em /api/whatsapp/pairing).
+// Seguro: qualquer escrita nova no Blob parte de um socket cujo
+// persist() também escreveu em /tmp nesta mesma instância, então
+// arquivos frescos em /tmp implicam Blob atualizado.
+let authCacheAt = 0;
+const AUTH_CACHE_MS = 90_000;
+
+async function loadAuthFromBlob(force = false): Promise<void> {
   if (!blobToken()) return;
   await fs.mkdir(AUTH_DIR, { recursive: true });
+  if (!force && Date.now() - authCacheAt < AUTH_CACHE_MS) {
+    try {
+      const files = await fs.readdir(AUTH_DIR);
+      if (files.length > 0) return;
+    } catch {
+      // sem arquivos: carrega do Blob abaixo.
+    }
+  }
   try {
     const { blobs } = await list({ prefix: AUTH_PREFIX });
-    for (const blob of blobs) {
-      const name = blob.pathname.slice(AUTH_PREFIX.length);
-      if (!name || name.includes('/')) continue;
-      const res = await fetch(blob.url, { cache: 'no-store' });
-      if (!res.ok) continue;
-      const buf = Buffer.from(await res.arrayBuffer());
-      await fs.writeFile(path.join(AUTH_DIR, name), buf);
-    }
+    // Busca em paralelo: a versão sequencial somava um round-trip
+    // por arquivo de credencial antes mesmo de abrir o socket.
+    await Promise.all(
+      blobs.map(async (blob) => {
+        const name = blob.pathname.slice(AUTH_PREFIX.length);
+        if (!name || name.includes('/')) return;
+        const res = await fetch(blob.url, { cache: 'no-store' });
+        if (!res.ok) return;
+        const buf = Buffer.from(await res.arrayBuffer());
+        await fs.writeFile(path.join(AUTH_DIR, name), buf);
+      }),
+    );
+    authCacheAt = Date.now();
   } catch {
     // Sem credenciais salvas ainda: começa uma identidade nova.
   }
@@ -111,14 +135,21 @@ export async function clearWhatsAppAuth(): Promise<void> {
 }
 
 type SocketHandle = Awaited<ReturnType<typeof makeWASocket>>;
+type AuthState = Awaited<ReturnType<typeof useMultiFileAuthState>>;
 
-async function openSocket(): Promise<{
+async function openSocket(preloaded?: AuthState): Promise<{
   sock: SocketHandle;
   saveCreds: () => Promise<void>;
   persist: () => Promise<void>;
 }> {
-  await loadAuthFromBlob();
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  // Quem já carregou o estado (ex.: requestPairingCode, que precisa
+  // inspecionar as credenciais antes de abrir o socket) passa ele
+  // aqui — antes o estado era carregado 2x por chamada (pré-checagem
+  // + openSocket), cada vez com list + fetch no Blob.
+  const { state, saveCreds } = preloaded ?? (await (async () => {
+    await loadAuthFromBlob();
+    return useMultiFileAuthState(AUTH_DIR);
+  })());
   // Sem fetchLatestBaileysVersion: a consulta remota ao GitHub custava
   // segundos e era um ponto de falha — a versão embutida na lib basta.
   const sock = makeWASocket({
@@ -171,6 +202,39 @@ function waitForConnection(
   });
 }
 
+// Espera só o websocket abrir (TCP/TLS + handshake WS, tipicamente
+// 1–3 s). É o que `requestPairingCode` realmente precisa: o envio do
+// código só exige `ws.isOpen`.
+// BUG CORRIGIDO (2026-12-07): a geração esperava `waitForConnection`
+// de até 25 s por `connection.update: 'open'` — mas, para uma
+// identidade AINDA NÃO pareada, o 'open' do Baileys NUNCA chega antes
+// do pareamento (o login só acontece depois que o celular digita o
+// código). A espera sempre estourava os 25 s e, somada ao resto,
+// a rota morria no timeout de 60 s da Vercel sem devolver o código
+// (10 timeouts seguidos nos logs de produção em 2026-12-07).
+async function waitForSocketOpen(sock: SocketHandle, timeoutMs: number): Promise<boolean> {
+  try {
+    const ws = (sock as unknown as { ws?: { isOpen?: boolean } }).ws;
+    if (ws?.isOpen) return true;
+    const wait = (sock as unknown as { waitForSocketOpen?: () => Promise<void> }).waitForSocketOpen;
+    if (typeof wait !== 'function') return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        wait.call(sock),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('ws-timeout')), timeoutMs);
+        }),
+      ]);
+      return true;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
 function lastDisconnectCode(sock: SocketHandle): number | undefined {
   try {
     const err = (sock as unknown as { lastDisconnect?: { error?: { output?: { statusCode?: number } } } })
@@ -200,12 +264,19 @@ export async function requestPairingCode(phoneDigits: string): Promise<{
   // uma identidade limpa, exatamente como na primeira tentativa, que
   // funcionou. Identidade registrada (pareamento concluído) nunca é
   // descartada aqui.
+  const startedAt = Date.now();
   await loadAuthFromBlob();
   const pre = await useMultiFileAuthState(AUTH_DIR);
   if (!pre.state.creds.registered && pre.state.creds.pairingCode) {
     await clearWhatsAppAuth();
+    authCacheAt = 0;
   }
-  const { sock, persist } = await openSocket();
+  // Reaproveita o estado já carregado: evita o 2º load do Blob.
+  const { sock, persist } = await openSocket(
+    !pre.state.creds.registered && pre.state.creds.pairingCode
+      ? undefined
+      : pre,
+  );
   try {
     // Se as credenciais já estiverem registradas, não há código a pedir.
     const creds = (sock.authState as { creds: AuthenticationCreds }).creds;
@@ -221,30 +292,41 @@ export async function requestPairingCode(phoneDigits: string): Promise<{
       throw new PairingError('ALREADY_REGISTERED');
     }
 
-    // Aguarda o websocket abrir. O 'open' do Baileys só vem depois do
-    // handshake; para uma identidade ainda não pareada isso leva
-    // alguns segundos — esperar menos que isso e tentar pedir o código
-    // com o socket ainda conectando é o que quebrava a geração.
-    const opened = await waitForConnection(sock, 25_000);
-    // Mesmo sem 'open' confirmado, tenta pedir o código: o pedido só
-    // precisa do websocket aberto (sendRawMessage verifica ws.isOpen).
-    // Se o socket estiver morto, requestPairingCode lança e vira erro
-    // limpo na tela, com "Tentar de novo".
-    void opened;
-    const code = await Promise.race([
-      sock.requestPairingCode(fullPhone),
-      sleep(20_000).then(() => {
-        throw new PairingError('TIMEOUT');
-      }),
-    ]).catch((e: unknown) => {
-      if (e instanceof PairingError) throw e;
-      // Loga o erro real no log da Vercel para diagnosticar a próxima
-      // falha — sem isso só veríamos "CONNECTION_FAILED".
-      console.error('[whatsapp] requestPairingCode falhou:', e instanceof Error ? e.message : String(e));
-      throw new PairingError('CONNECTION_FAILED');
-    });
+    // Aguarda SÓ o websocket abrir (1–3 s). O pedido do código só
+    // precisa de `ws.isOpen`; esperar o 'open' do Baileys aqui era o
+    // bug que custava 25 s sempre (ver waitForSocketOpen).
+    // Se o socket não abrir em 10 s, tenta uma vez com um socket novo
+    // antes de desistir — o handshake do WhatsApp às vezes cai na
+    // primeira tentativa e abre na segunda.
+    let opened = await waitForSocketOpen(sock, 10_000);
+    if (!opened) {
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      const retry = await openSocket();
+      try {
+        opened = await waitForSocketOpen(retry.sock, 10_000);
+        if (!opened) throw new PairingError('TIMEOUT');
+        const code = await requestCodeOnce(retry.sock, fullPhone);
+        const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
+        await retry.persist();
+        console.log(`[whatsapp] código gerado em ${Date.now() - startedAt}ms (2ª tentativa de socket).`);
+        return { code: formatPairingCode(code), expiresAt, watch: makeWatcher(retry.sock, retry.persist) };
+      } catch (e) {
+        try {
+          retry.sock.end(undefined);
+        } catch {
+          // ignore
+        }
+        throw e;
+      }
+    }
+    const code = await requestCodeOnce(sock, fullPhone);
     const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
     await persist();
+    console.log(`[whatsapp] código gerado em ${Date.now() - startedAt}ms.`);
     return { code: formatPairingCode(code), expiresAt, watch: makeWatcher(sock, persist) };
   } catch (e) {
     try {
@@ -257,22 +339,56 @@ export async function requestPairingCode(phoneDigits: string): Promise<{
   }
 }
 
+// Uma tentativa de pedir o código, com prazo curto: o envio é
+// imediato quando o websocket está aberto; se travar, falha rápido
+// em vez de comer o orçamento de 60 s da função.
+async function requestCodeOnce(sock: SocketHandle, fullPhone: string): Promise<string> {
+  return Promise.race([
+    sock.requestPairingCode(fullPhone),
+    sleep(12_000).then(() => {
+      throw new PairingError('TIMEOUT');
+    }),
+  ]).catch((e: unknown) => {
+    if (e instanceof PairingError) throw e;
+    // Loga o erro real no log da Vercel para diagnosticar a próxima
+    // falha — sem isso só veríamos "CONNECTION_FAILED".
+    console.error('[whatsapp] requestPairingCode falhou:', e instanceof Error ? e.message : String(e));
+    throw new PairingError('CONNECTION_FAILED');
+  });
+}
+
 // O pareamento se confirma por `creds.update` (o servidor marca as
 // credenciais como registradas e pede reinício da conexão) — o evento
 // `connection.update` com `connection: 'open'` só vem depois do
-// reinício. O observador escuta os dois, com prazo de ~110 s.
+// reinício. O observador escuta os dois E verifica `registered` por
+// polling a cada 1 s (o evento pode chegar antes do listener ou se
+// perder na reconexão — o polling não deixa a confirmação passar
+// batida), com prazo de 52 s.
+// BUG CORRIGIDO (2026-12-07): o observador antigo morria aos 45 s e
+// a rota ainda devolvia o código com só ~28 s de validade restante
+// (a geração levava ~32 s). Quem digitava depois dos 45 s — caso
+// comum, pois trocar de app e digitar leva tempo — nunca era
+// confirmado: o socket fechava antes de o servidor entregar as
+// credenciais e o "Verificar conexão" depois só via credenciais não
+// registradas. Agora a geração é rápida (o código sai com quase os
+// 60 s inteiros de validade) e o observador cobre quase toda ela.
 function makeWatcher(sock: SocketHandle, persist: () => Promise<void>) {
   return (onConnected: () => Promise<void>) => {
     void (async () => {
       // A função da Vercel morre aos 60 s (maxDuration) — o observador
-      // fica no máximo 45 s para terminar limpo, sem erro de timeout
-      // no log. O código vale 60 s; o restante da confirmação fica
-      // por conta do botão "Verificar conexão".
-      const deadline = Date.now() + 45_000;
+      // fica no máximo 52 s para terminar limpo, sem erro de timeout
+      // no log. O restante da confirmação fica por conta do botão
+      // "Verificar conexão".
+      const deadline = Date.now() + 52_000;
       let done = false;
       const finish = async () => {
         if (done) return;
         done = true;
+        // Persiste ANTES de avisar: se o "Verificar conexão" rodar
+        // em outra instância, ele precisa ler as credenciais já
+        // registradas no Blob — antes, a corrida entre persist e
+        // verify fazia o verify ver credenciais antigas e devolver
+        // connected:false mesmo com o pareamento concluído.
         await persist();
         await onConnected();
       };
@@ -289,7 +405,9 @@ function makeWatcher(sock: SocketHandle, persist: () => Promise<void>) {
         const creds = (sock.authState as { creds: { registered?: boolean } }).creds;
         if (creds.registered) await finish();
         while (!done && Date.now() < deadline) {
-          await sleep(2_000);
+          await sleep(1_000);
+          const now = (sock.authState as { creds: { registered?: boolean } }).creds;
+          if (now.registered) await finish();
           if (lastDisconnectCode(sock) === DisconnectReason.loggedOut) break;
         }
       } catch {
@@ -319,47 +437,108 @@ function formatPairingCode(raw: string): string {
 
 // Reconecta com as credenciais persistidas e diz se o WhatsApp aceitou
 // o pareamento (ou seja, se o Samuel já digitou o código no celular).
-export async function checkWhatsAppConnection(timeoutMs = 25_000): Promise<{
+export async function checkWhatsAppConnection(timeoutMs = 20_000): Promise<{
   connected: boolean;
   loggedOut: boolean;
 }> {
-  const { sock, persist } = await openSocket();
+  const attempt = async (): Promise<{ connected: boolean; loggedOut: boolean; registered: boolean }> => {
+    const { sock, persist } = await openSocket();
+    try {
+      const creds = (sock.authState as { creds: AuthenticationCreds }).creds;
+      if (!creds.registered) {
+        // Corrida com o observador: o Samuel pode ter digitado o
+        // código há segundos e o observador ainda estar persistindo
+        // as credenciais no Blob. Espera 3 s e relê o Blob uma vez
+        // antes de declarar "não pareado".
+        try {
+          sock.end(undefined);
+        } catch {
+          // ignore
+        }
+        await sleep(3_000);
+        await loadAuthFromBlob(true);
+        const again = await useMultiFileAuthState(AUTH_DIR);
+        if (!again.state.creds.registered) {
+          return { connected: false, loggedOut: false, registered: false };
+        }
+        const { sock: sock2, persist: persist2 } = await openSocket(again);
+        try {
+          const state = await waitForConnection(sock2, timeoutMs);
+          if (state === 'open') {
+            await persist2();
+            return { connected: true, loggedOut: false, registered: true };
+          }
+          const code = lastDisconnectCode(sock2);
+          return { connected: false, loggedOut: code === DisconnectReason.loggedOut, registered: true };
+        } finally {
+          try {
+            sock2.end(undefined);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const state = await waitForConnection(sock, timeoutMs);
+      if (state === 'open') {
+        await persist();
+        try {
+          sock.end(undefined);
+        } catch {
+          // ignore
+        }
+        return { connected: true, loggedOut: false, registered: true };
+      }
+      const code = lastDisconnectCode(sock);
+      const loggedOut = code === DisconnectReason.loggedOut;
+      if (loggedOut) await clearWhatsAppAuth();
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      return { connected: false, loggedOut, registered: true };
+    } catch {
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      return { connected: false, loggedOut: false, registered: false };
+    }
+  };
+
+  const first = await attempt();
+  if (first.connected || first.loggedOut || !first.registered) return first;
+  // Identidade registrada mas a conexão não abriu: logo após o
+  // pareamento o socket do Baileys às vezes precisa de uma segunda
+  // tentativa (o servidor pede reinício da conexão). Uma tentativa
+  // só devolvia connected:false mesmo com o código digitado certo.
+  const second = await attempt();
+  return second;
+}
+
+// Pré-aquecimento: abre o socket do WhatsApp e fecha. Serve para a
+// tela de Conexões chamar ao abrir — o import do Baileys, a carga do
+// Blob e o handshake do websocket acontecem antes do clique em
+// "Gerar código", que aí só precisa pedir o código. Não deixa o
+// socket aberto (duas sessões com a mesma identidade brigariam).
+export async function warmWhatsAppSession(): Promise<{ ready: boolean; ms: number }> {
+  const startedAt = Date.now();
   try {
-    const creds = (sock.authState as { creds: AuthenticationCreds }).creds;
-    if (!creds.registered) {
-      try {
-        sock.end(undefined);
-      } catch {
-        // ignore
-      }
-      return { connected: false, loggedOut: false };
-    }
-    const state = await waitForConnection(sock, timeoutMs);
-    if (state === 'open') {
+    const { sock, persist } = await openSocket();
+    try {
+      const ready = await waitForSocketOpen(sock, 10_000);
       await persist();
+      return { ready, ms: Date.now() - startedAt };
+    } finally {
       try {
         sock.end(undefined);
       } catch {
         // ignore
       }
-      return { connected: true, loggedOut: false };
     }
-    const code = lastDisconnectCode(sock);
-    const loggedOut = code === DisconnectReason.loggedOut;
-    if (loggedOut) await clearWhatsAppAuth();
-    try {
-      sock.end(undefined);
-    } catch {
-      // ignore
-    }
-    return { connected: false, loggedOut };
   } catch {
-    try {
-      sock.end(undefined);
-    } catch {
-      // ignore
-    }
-    return { connected: false, loggedOut: false };
+    return { ready: false, ms: Date.now() - startedAt };
   }
 }
 

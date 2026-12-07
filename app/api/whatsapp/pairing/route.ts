@@ -46,8 +46,10 @@ export async function POST(req: Request) {
   logActivity(db, 'whatsapp', 'Pareamento por número iniciado pelo painel — gerando código de 8 caracteres.');
   await saveDb(db);
 
+  const pairingStartedAt = Date.now();
   try {
     const { code, expiresAt, watch } = await requestPairingCode(phone);
+    const generatedInMs = Date.now() - pairingStartedAt;
     const db2 = await loadDb();
     db2.settings.whatsappPhoneCode = code;
     db2.settings.whatsappPhoneCodeAt = new Date().toISOString();
@@ -73,7 +75,9 @@ export async function POST(req: Request) {
             });
             // Segurança: resolve de qualquer forma antes do limite de
             // 60 s da função, para não gerar erro de timeout no log.
-            setTimeout(resolve, 50_000);
+            // O observador cobre 52 s (quase toda a validade do
+            // código); a folga aqui é só para ele terminar limpo.
+            setTimeout(resolve, 56_000);
           });
         } catch {
           // Observador de fundo nunca derruba a resposta.
@@ -86,6 +90,7 @@ export async function POST(req: Request) {
       status: 'aguardando_pareamento',
       code,
       expiresAt,
+      generatedInMs,
       message: 'Código gerado. Digite agora no WhatsApp, em Aparelhos conectados → Conectar um aparelho → Conectar com número de telefone.',
     });
   } catch (e) {

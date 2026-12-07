@@ -187,28 +187,66 @@ export default function Page() {
     catch (e) { setErr(e instanceof Error ? e.message : 'Erro.'); }
   };
 
+  // Pré-aquece o pareamento ao abrir a aba Conexões: o socket do
+  // WhatsApp é aberto em segundo plano (sem travar a tela) para o
+  // código sair em poucos segundos quando o Samuel tocar em gerar.
+  const warmedRef = useRef(false);
+  useEffect(() => {
+    if (tab !== 'conexoes' || warmedRef.current) return;
+    if (dash?.settings.whatsappStatus === 'conectado') return;
+    warmedRef.current = true;
+    void fetch('/api/whatsapp/warm', { method: 'POST' }).catch(() => undefined);
+  }, [tab, dash?.settings.whatsappStatus]);
+
+  // Progresso real da geração: antes ficava só "Gerando…" sem dizer
+  // nada enquanto o servidor levava até 60 s (e morria no timeout).
+  const [pairProgress, setPairProgress] = useState('');
   const generateCode = async () => {
     setPairGenerating(true);
     setPairError('');
     setPairCode(null);
     setPairExpiresAt(null);
+    setPairProgress('Conectando ao WhatsApp…');
     setErr('');
     setMsg('');
+    const progressTimer = setTimeout(() => setPairProgress('Pedindo o código ao WhatsApp…'), 4000);
+    const startedAt = Date.now();
     try {
-      const r = await api('/api/whatsapp/pairing', 'POST', { method: 'phone', phone });
+      // Segurança: se o servidor travar, avisa em 55 s em vez de
+      // deixar "Gerando…" para sempre.
+      const ctrl = new AbortController();
+      const abortTimer = setTimeout(() => ctrl.abort(), 55_000);
+      let r: { status?: string; code?: string; expiresAt?: string; message?: string; generatedInMs?: number };
+      try {
+        const res = await fetch('/api/whatsapp/pairing', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ method: 'phone', phone }),
+          signal: ctrl.signal,
+        });
+        r = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error((r as { error?: string }).error || 'Erro na operação.');
+      } finally {
+        clearTimeout(abortTimer);
+      }
       if (r.status === 'conectado') {
         setMsg('WhatsApp já está pareado.');
       } else if (r.code) {
         setPairCode(r.code);
         setPairExpiresAt(r.expiresAt ?? null);
-        setMsg('Código gerado — digite agora no WhatsApp do celular.');
+        const secs = Math.max(1, Math.round((r.generatedInMs ?? Date.now() - startedAt) / 1000));
+        setMsg(`Código gerado em ${secs}s — digite agora no WhatsApp do celular. Ele vale 1 minuto.`);
       } else {
         setMsg(r.message || 'Pareamento iniciado.');
       }
       await load();
     } catch (e) {
-      setPairError(e instanceof Error ? e.message : 'Não consegui gerar o código. Tente de novo.');
+      setPairError(e instanceof Error && e.name === 'AbortError'
+        ? 'Demorou demais para gerar o código. Toque em "Tentar de novo".'
+        : (e instanceof Error ? e.message : 'Não consegui gerar o código. Tente de novo.'));
     } finally {
+      clearTimeout(progressTimer);
+      setPairProgress('');
       setPairGenerating(false);
     }
   };
@@ -409,7 +447,7 @@ export default function Page() {
                   <input type="text" placeholder="Seu número de WhatsApp (com DDD)" value={phone} onChange={(e) => setPhone(e.target.value)} />
                   <button className="btn" onClick={generateCode} disabled={pairGenerating}>{pairGenerating ? 'Gerando…' : 'Gerar código'}</button>
                 </div>
-                {pairGenerating && <p className="muted">Gerando seu código… isso leva alguns segundos. Não feche o painel.</p>}
+                {pairGenerating && <p className="muted">{pairProgress || 'Gerando seu código…'} Não feche o painel.</p>}
                 {pairError && (
                   <div>
                     <p style={{ color: '#ffb4b4' }}>{pairError}</p>
