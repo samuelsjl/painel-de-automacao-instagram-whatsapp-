@@ -68,12 +68,19 @@ sem planos. Um único dono: Instagram `@magaobombado`.
 
 ## Limites honestos
 
-- O download de vídeos do Instagram e o envio ao WhatsApp Web são
-  feitos pelo **agente de verificação/postagem**, que alimenta este
-  painel via `POST /api/videos` e `POST /api/whatsapp/code`. Este app
+- **Envio ao WhatsApp é real:** "Postar agora" (`POST /api/post`) e os
+  agendamentos na hora marcada (`/api/check`) conectam com a sessão
+  pareada (Baileys) e enviam de verdade ao grupo — vídeo MP4 quando há
+  `videoUrl`, imagem da capa quando há `thumbnailUrl`, senão o texto
+  com legenda original + link do post. Só marca "postado" se ao menos
+  um grupo recebeu; se o grupo não existe no WhatsApp ou o envio
+  falhar, marca "erro" e mostra o motivo. Sem WhatsApp pareado, a
+  postagem bloqueia com 409.
+- O download de vídeos do Instagram é alimentado pelo agente de
+  verificação, que salva os conteúdos via `POST /api/videos`. Este app
   sozinho não tem credencial da Meta nem sessão de navegador para
-  baixar vídeos ou abrir o WhatsApp Web — sem essas credenciais, a
-  verificação registra o check e devolve os vídeos já salvos.
+  baixar vídeos — sem essas credenciais, a verificação registra o
+  check e devolve os vídeos já salvos.
 - **Feed:** a leitura dos posts é feita pelo agente com
   `instagram-cli posts --username <perfil> --post-types POST,REEL`
   (o comando devolve também posts de contas relacionadas — o painel
@@ -96,7 +103,16 @@ sem planos. Um único dono: Instagram `@magaobombado`.
   (nunca são devolvidas por nenhuma API). Se o WhatsApp não responder,
   a tela mostra o erro e o botão "Tentar de novo" — nunca fica travada
   em "Gerando…". O QR Code continua dependendo da sessão do agente.
+  **Atenção:** se um código antigo ficou pendente (gerado e nunca
+  digitado), ele trava o handshake da identidade — ao gerar um código
+  novo o painel descarta essa identidade e começa uma limpa.
 - O código de pareamento vale cerca de 1 minuto: gere e digite na hora.
+- **Contatos do WhatsApp:** depois de pareado, "Sincronizar contatos
+  dos grupos" (`POST /api/whatsapp/contacts/sync`) lê os grupos da
+  conta e salva os participantes (nome + número) e os próprios grupos
+  (que entram como pausados — ative só os que quer usar). O WhatsApp
+  Web não expõe a agenda do celular: contatos avulsos são cadastrados
+  à mão no painel (`POST /api/contacts`, com busca e remoção).
 
 ## Desenvolvimento
 

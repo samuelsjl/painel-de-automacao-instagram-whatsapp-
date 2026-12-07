@@ -254,6 +254,23 @@ export default function Page() {
     }
   };
 
+  const postNow = async (videoIds?: number[]) => {
+    setErr('');
+    setMsg('');
+    try {
+      const r = await api('/api/post', 'POST', videoIds ? { videoIds } : undefined);
+      if (r.sent > 0) {
+        setMsg(`Postado no WhatsApp: ${r.sent} envio(s) em ${r.groups.join(', ')}.${r.failed > 0 ? ` ${r.failed} falharam — veja o log.` : ''}`);
+      } else {
+        setErr(`Nada foi enviado: ${(r.failures ?? []).map((f: { group: string; error: string }) => `${f.group} (${f.error})`).join(', ') || 'falha no envio.'}`);
+      }
+      setSelected([]);
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Não consegui postar.');
+    }
+  };
+
   const verifyConnection = async () => {
     setErr('');
     setMsg('');
@@ -352,7 +369,7 @@ export default function Page() {
             <p>Verificação automática a cada {s?.checkIntervalMinutes} minutos. Última verificação: {s?.lastCheckAt ? new Date(s.lastCheckAt).toLocaleString('pt-BR') : 'ainda não houve'}.</p>
             <div className="row">
               <button className="btn" onClick={() => run(() => api('/api/check?manual=1', 'POST'), 'Verificação concluída.')}>Verificar agora</button>
-              <button className="btn ig" onClick={() => run(() => api('/api/post', 'POST'), 'Vídeos enfileirados para postagem.')}>Postar vídeos pendentes</button>
+              <button className="btn ig" onClick={() => postNow()}>Postar vídeos pendentes</button>
               <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { automationEnabled: !s?.automationEnabled }), 'Automação atualizada.')}>
                 {s?.automationEnabled ? 'Pausar automação' : 'Ativar automação'}
               </button>
@@ -599,7 +616,7 @@ export default function Page() {
                           <div className="feedactions">
                             <button className="btn ghost" onClick={() => toggleSound(v)}>{muted[v.id] !== false ? '🔇 Mudo' : '🔊 Com som'}</button>
                             <button className="btn" onClick={() => downloadVideo(v)}>⬇ Baixar</button>
-                            <button className="btn ghost" onClick={() => run(() => api('/api/post', 'POST', { videoIds: [v.id] }), 'Conteúdo enviado para a fila de postagem.')}>Postar agora</button>
+                            <button className="btn ghost" onClick={() => postNow([v.id])}>Postar agora</button>
                           </div>
                           {v.videoUrl
                             ? <small className="soundhint">{muted[v.id] !== false ? 'Vídeo mudo por padrão — toque em “Mudo” para ouvir.' : 'Som ativado.'}</small>
@@ -614,7 +631,7 @@ export default function Page() {
             {selected.length > 0 && (
               <div className="row">
                 <span><b>{selected.length} selecionado(s)</b></span>
-                <button className="btn" onClick={() => run(() => api('/api/post', 'POST', { videoIds: selected }).then(() => setSelected([])), 'Selecionados enviados para a fila de postagem.')}>Postar selecionados agora</button>
+                <button className="btn" onClick={() => postNow(selected)}>Postar selecionados agora</button>
                 <button className="btn ghost" onClick={() => setSelected([])}>Limpar seleção</button>
               </div>
             )}
