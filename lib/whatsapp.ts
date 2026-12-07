@@ -211,9 +211,14 @@ export async function requestPairingCode(phoneDigits: string): Promise<{
     }
 
     // Aguarda o websocket abrir (ou falha rápido, sem travar a tela).
+    // O Baileys só emite 'open' depois do handshake de autenticação,
+    // que para uma identidade ainda não pareada pode demorar — mas o
+    // pedido do código só precisa do websocket aberto (sendRawMessage
+    // verifica ws.isOpen), então 10 s bastam; depois disso tentamos
+    // pedir o código mesmo assim e falhamos rápido se o socket morreu.
     const opened = await Promise.race([
-      waitForConnection(sock, 25_000),
-      sleep(25_000).then(() => 'close' as const),
+      waitForConnection(sock, 10_000),
+      sleep(10_000).then(() => 'close' as const),
     ]);
     if (opened !== 'open') {
       // Credenciais novas costumam ficar "connecting" até o pareamento;
