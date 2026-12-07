@@ -56,6 +56,10 @@ sem planos. Um único dono: Instagram `@magaobombado`.
 - **Variáveis de ambiente:**
   - `BLOB_READ_WRITE_TOKEN` — criada automaticamente ao conectar o
     Blob store ao projeto (não commitar o valor).
+  - `ACCESS_KEY` — chave única de acesso ao painel (só o nome da
+    variável vai aqui; o valor é definido nas variáveis de ambiente da
+    Vercel e nunca é commitado). Sem ela, o painel mostra só a tela
+    de acesso e nenhuma API de dados responde.
   - `CRON_SECRET` — opcional, segredo do cron (se definido, o
     `/api/check` manual exige `?manual=1`).
   - `INSTAGRAM_USERNAME` — padrão `magaobombado` (seed).

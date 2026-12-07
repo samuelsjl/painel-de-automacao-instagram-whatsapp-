@@ -148,7 +148,17 @@ export default function Page() {
           <span className="badge ok">Instagram {s?.instagramConnected ? `conectado como @${s.instagramUsername}` : 'desconectado'}</span>{' '}
           <span className={s?.whatsappStatus === 'conectado' ? 'badge ok' : 'badge warn'}>
             WhatsApp: {s?.whatsappStatus ?? '...'}
-          </span>
+          </span>{' '}
+          <button
+            className="btn ghost"
+            style={{ padding: '6px 14px' }}
+            onClick={async () => {
+              await fetch('/api/auth', { method: 'DELETE' });
+              window.location.href = '/acesso';
+            }}
+          >
+            Sair
+          </button>
         </p>
       </section>
 
