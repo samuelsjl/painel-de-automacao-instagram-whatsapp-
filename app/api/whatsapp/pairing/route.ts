@@ -1,11 +1,7 @@
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import {
-  checkWhatsAppConnection,
-  pairingErrorMessage,
-  requestPairingCode,
-} from '@/lib/whatsapp';
+import { pairingErrorMessage, requestPairingCode } from '@/lib/whatsapp';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -41,22 +37,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Informe o número de WhatsApp com DDD.' }, { status: 400 });
   }
   db.settings.whatsappPhone = phone;
-  // Se já estiver pareado, não gera código novo à toa.
-  try {
-    const already = await checkWhatsAppConnection(10_000);
-    if (already.connected) {
-      db.settings.whatsappStatus = 'conectado';
-      db.settings.whatsappPhoneCode = null;
-      db.settings.whatsappPhoneCodeAt = null;
-      db.settings.whatsappPhoneCodeExpiresAt = null;
-      logActivity(db, 'whatsapp', 'WhatsApp já estava pareado — conexão confirmada.');
-      await saveDb(db);
-      return NextResponse.json({ method, status: 'conectado', message: 'WhatsApp já está pareado.' });
-    }
-  } catch {
-    // Segue para gerar o código normalmente.
-  }
-
+  // Sem pré-checagem de conexão aqui: ela abriria um segundo socket
+  // do WhatsApp e custava segundos — o requestPairingCode já detecta
+  // credenciais registradas e devolve ALREADY_CONNECTED/REGISTERED.
   db.settings.whatsappPhoneCode = null;
   db.settings.whatsappPhoneCodeAt = null;
   db.settings.whatsappPhoneCodeExpiresAt = null;
@@ -88,8 +71,9 @@ export async function POST(req: Request) {
               await saveDb(fresh);
               resolve();
             });
-            // Segurança: resolve de qualquer forma após o prazo do código.
-            setTimeout(resolve, 115_000);
+            // Segurança: resolve de qualquer forma antes do limite de
+            // 60 s da função, para não gerar erro de timeout no log.
+            setTimeout(resolve, 50_000);
           });
         } catch {
           // Observador de fundo nunca derruba a resposta.
@@ -114,6 +98,9 @@ export async function POST(req: Request) {
       logActivity(db3, 'whatsapp', 'WhatsApp já estava pareado — conexão confirmada.');
       await saveDb(db3);
       return NextResponse.json({ method, status: 'conectado', message: 'WhatsApp já está pareado.' });
+    }
+    if (e instanceof Error && e.message === 'ALREADY_REGISTERED') {
+      return NextResponse.json({ error: pairingErrorMessage(e) }, { status: 409 });
     }
     const db3 = await loadDb();
     logActivity(db3, 'whatsapp', `Falha ao gerar o código de pareamento: ${pairingErrorMessage(e)}`);

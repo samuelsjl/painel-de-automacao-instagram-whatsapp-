@@ -28,7 +28,6 @@
 import { del, list, put } from '@vercel/blob';
 import makeWASocket, {
   DisconnectReason,
-  fetchLatestBaileysVersion,
   initAuthCreds,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
@@ -120,13 +119,8 @@ async function openSocket(): Promise<{
 }> {
   await loadAuthFromBlob();
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  let version: [number, number, number] | undefined;
-  try {
-    const v = await fetchLatestBaileysVersion();
-    version = v.version as [number, number, number];
-  } catch {
-    version = undefined;
-  }
+  // Sem fetchLatestBaileysVersion: a consulta remota ao GitHub custava
+  // segundos e era um ponto de falha — a versão embutida na lib basta.
   const sock = makeWASocket({
     auth: {
       creds: state.creds,
@@ -135,7 +129,6 @@ async function openSocket(): Promise<{
     logger,
     printQRInTerminal: false,
     browser: ['Painel Samuel', 'Chrome', '1.0'],
-    version,
     syncFullHistory: false,
   });
   const persist = async () => {
@@ -150,18 +143,25 @@ async function openSocket(): Promise<{
   return { sock, saveCreds, persist };
 }
 
+// Espera a conexão abrir. O Baileys reconecta sozinho quando o socket
+// cai (exceto logout): um 'close' no meio do caminho NÃO é falha final,
+// então só resolvemos antes do prazo se abrir ou se for logout (401).
+// Resolver no primeiro 'close' era o bug que matava o pareamento.
 function waitForConnection(
   sock: SocketHandle,
   timeoutMs: number,
 ): Promise<'open' | 'close'> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve('close'), timeoutMs);
+    const timer = setTimeout(() => {
+      sock.ev.off('connection.update', handler);
+      resolve('close');
+    }, timeoutMs);
     const handler = (u: { connection?: string }) => {
       if (u.connection === 'open') {
         clearTimeout(timer);
         sock.ev.off('connection.update', handler);
         resolve('open');
-      } else if (u.connection === 'close') {
+      } else if (u.connection === 'close' && lastDisconnectCode(sock) === DisconnectReason.loggedOut) {
         clearTimeout(timer);
         sock.ev.off('connection.update', handler);
         resolve('close');
@@ -198,46 +198,27 @@ export async function requestPairingCode(phoneDigits: string): Promise<{
     // Se as credenciais já estiverem registradas, não há código a pedir.
     const creds = (sock.authState as { creds: AuthenticationCreds }).creds;
     if (creds.registered) {
-      const state = await waitForConnection(sock, 15_000);
-      if (state === 'open') {
-        await persist();
-        try {
-          sock.end(undefined);
-        } catch {
-          // ignore
-        }
-        throw new PairingError('ALREADY_CONNECTED');
-      }
-    }
-
-    // Aguarda o websocket abrir (ou falha rápido, sem travar a tela).
-    // O Baileys só emite 'open' depois do handshake de autenticação,
-    // que para uma identidade ainda não pareada pode demorar — mas o
-    // pedido do código só precisa do websocket aberto (sendRawMessage
-    // verifica ws.isOpen), então 10 s bastam; depois disso tentamos
-    // pedir o código mesmo assim e falhamos rápido se o socket morreu.
-    const opened = await Promise.race([
-      waitForConnection(sock, 10_000),
-      sleep(10_000).then(() => 'close' as const),
-    ]);
-    if (opened !== 'open') {
-      // Credenciais novas costumam ficar "connecting" até o pareamento;
-      // tenta pedir o código mesmo assim — o Baileys enfileira o pedido.
-      // Se o socket estiver morto, requestPairingCode lança.
-      const code0 = await Promise.race([
-        sock.requestPairingCode(fullPhone),
-        sleep(20_000).then(() => {
-          throw new PairingError('TIMEOUT');
-        }),
-      ]).catch((e: unknown) => {
-        if (e instanceof PairingError) throw e;
-        throw new PairingError('CONNECTION_FAILED');
-      });
-      const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
+      const state = await waitForConnection(sock, 10_000);
       await persist();
-      return { code: formatPairingCode(code0), expiresAt, watch: makeWatcher(sock, persist) };
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      if (state === 'open') throw new PairingError('ALREADY_CONNECTED');
+      throw new PairingError('ALREADY_REGISTERED');
     }
 
+    // Aguarda o websocket abrir. O 'open' do Baileys só vem depois do
+    // handshake; para uma identidade ainda não pareada isso leva
+    // alguns segundos — esperar menos que isso e tentar pedir o código
+    // com o socket ainda conectando é o que quebrava a geração.
+    const opened = await waitForConnection(sock, 25_000);
+    // Mesmo sem 'open' confirmado, tenta pedir o código: o pedido só
+    // precisa do websocket aberto (sendRawMessage verifica ws.isOpen).
+    // Se o socket estiver morto, requestPairingCode lança e vira erro
+    // limpo na tela, com "Tentar de novo".
+    void opened;
     const code = await Promise.race([
       sock.requestPairingCode(fullPhone),
       sleep(20_000).then(() => {
@@ -268,7 +249,11 @@ export async function requestPairingCode(phoneDigits: string): Promise<{
 function makeWatcher(sock: SocketHandle, persist: () => Promise<void>) {
   return (onConnected: () => Promise<void>) => {
     void (async () => {
-      const deadline = Date.now() + 110_000;
+      // A função da Vercel morre aos 60 s (maxDuration) — o observador
+      // fica no máximo 45 s para terminar limpo, sem erro de timeout
+      // no log. O código vale 60 s; o restante da confirmação fica
+      // por conta do botão "Verificar conexão".
+      const deadline = Date.now() + 45_000;
       let done = false;
       const finish = async () => {
         if (done) return;
@@ -368,6 +353,8 @@ export function pairingErrorMessage(e: unknown): string {
     switch (e.message) {
       case 'ALREADY_CONNECTED':
         return 'WhatsApp já está pareado.';
+      case 'ALREADY_REGISTERED':
+        return 'WhatsApp já pareado neste aparelho, mas a conexão não abriu agora. Toque em "Verificar conexão".';
       case 'TIMEOUT':
         return 'O WhatsApp demorou demais para responder. Tente gerar o código de novo.';
       case 'CONNECTION_FAILED':
