@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 type Dash = {
   activity: { id: number; kind: string; message: string; createdAt: string }[];
@@ -17,6 +17,28 @@ type Dash = {
   videos: { id: number; instagramPostId: string; sourceUsername: string; postUrl: string; caption: string; status: string; mediaType: string; videoUrl: string | null; thumbnailUrl: string | null; profilePictureUrl: string | null; likes: number | null; comments: number | null; postCreatedAt: string | null }[];
   scheduledPosts: { id: number; videoId: number; groupIds: number[]; scheduledAt: string; status: string }[];
 };
+
+
+// Prévia real do vídeo: o Instagram não fornece URL direta de MP4 nem
+// miniatura para posts de terceiros, então a prévia usa o embed oficial
+// (instagram.com/p/<shortcode>/embed ou /reel/<shortcode>/embed), que
+// mostra a capa real e reproduz o vídeo dentro do painel, sem sair dele.
+// O player do embed é cross-origin: o som é controlado dentro dele
+// (ícone de alto-falante do próprio Instagram); o botão "Mudo/Com som"
+// do card controla o <video> nativo quando há videoUrl e, no embed,
+// apenas marca a preferência e orienta o usuário.
+function instagramShortcode(postUrl: string): string | null {
+  const m = postUrl.match(/\/(?:p|reel|reels)\/([A-Za-z0-9_-]+)/);
+  return m ? m[1] : null;
+}
+function isReelPost(postUrl: string): boolean {
+  return /\/(?:reel|reels)\//.test(postUrl);
+}
+function instagramEmbedUrl(postUrl: string): string | null {
+  const code = instagramShortcode(postUrl);
+  if (!code) return null;
+  return `https://www.instagram.com/${isReelPost(postUrl) ? 'reel' : 'p'}/${code}/embed`;
+}
 
 const CSS = `
 .wrap{max-width:1020px;margin:0 auto;padding:20px 16px 64px}
@@ -58,11 +80,16 @@ input[type=text],input[type=number]{background:#0e241d;border:1px solid rgba(255
 .avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .feedhead b{font-size:14px}
 .feedhead small{opacity:.75;display:block;font-size:12px}
-.media{position:relative;margin:12px 12px 0;height:150px;border-radius:14px;background:linear-gradient(135deg,#833AB4,#E1306C 55%,#F77737);display:flex;align-items:center;justify-content:center;overflow:hidden}
-.media .play{font-size:44px;text-shadow:0 4px 16px rgba(0,0,0,.5)}
-.media .type{position:absolute;top:8px;right:8px;background:rgba(0,0,0,.65);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800}
-.media .check{position:absolute;top:8px;left:8px;width:22px;height:22px;accent-color:#25D366}
-.media img.thumb{width:100%;height:100%;object-fit:cover}
+.media{position:relative;margin:12px 12px 0;border-radius:14px;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;aspect-ratio:4/5}
+.media.reel{aspect-ratio:9/16;max-height:520px;width:calc(100% - 24px);max-width:320px;margin-left:auto;margin-right:auto}
+.media.post{aspect-ratio:4/5}
+.media iframe.embed{width:100%;height:100%;border:0;display:block;background:#000}
+.media video.native{width:100%;height:100%;object-fit:cover;display:block;background:#000}
+.media .type{position:absolute;top:8px;right:8px;background:rgba(0,0,0,.65);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;z-index:3}
+.media .check{position:absolute;top:8px;left:8px;width:22px;height:22px;accent-color:#25D366;z-index:3}
+.media .embed-fallback{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;padding:16px;text-align:center;background:linear-gradient(135deg,#833AB4,#E1306C 55%,#F77737);z-index:2}
+.media .embed-fallback a{color:#fff;font-weight:800}
+.soundhint{font-size:12px;opacity:.75;margin:6px 0 0}
 .feedbody{padding:12px}
 .feedbody .cap{font-size:14px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin:0 0 6px}
 .feedbody small{opacity:.8;display:block;line-height:1.5}
@@ -99,6 +126,10 @@ export default function Page() {
   const [linkCaption, setLinkCaption] = useState('');
   const [linkMedia, setLinkMedia] = useState('');
   const [linkType, setLinkType] = useState<'video' | 'image'>('video');
+  // Som mudo por padrão em todos os cards (muted[id] !== false => mudo).
+  const [muted, setMuted] = useState<Record<number, boolean>>({});
+  const [embedFailed, setEmbedFailed] = useState<Record<number, boolean>>({});
+  const videoRefs = useRef(new Map<number, HTMLVideoElement | null>());
 
   const load = useCallback(async () => {
     try {
@@ -135,6 +166,14 @@ export default function Page() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Arquivo ainda não baixado.');
     } catch (e) { setErr(e instanceof Error ? e.message : 'Arquivo ainda não baixado.'); }
+  };
+
+  const toggleSound = (v: Dash['videos'][number]) => {
+    const isMuted = muted[v.id] !== false;
+    const next = !isMuted;
+    setMuted((m) => ({ ...m, [v.id]: next }));
+    const el = videoRefs.current.get(v.id);
+    if (el) el.muted = next;
   };
 
   const s = dash?.settings;
@@ -331,7 +370,7 @@ export default function Page() {
                           </span>
                           <span><b>@{v.sourceUsername}</b><small>{v.postCreatedAt ? new Date(v.postCreatedAt).toLocaleString('pt-BR') : 'data não informada'}</small></span>
                         </div>
-                        <div className="media">
+                        <div className={isReelPost(v.postUrl) ? 'media reel' : 'media post'}>
                           <input
                             className="check"
                             type="checkbox"
@@ -339,19 +378,51 @@ export default function Page() {
                             onChange={(e) => setSelected(e.target.checked ? [...selected, v.id] : selected.filter((id) => id !== v.id))}
                             aria-label="Selecionar conteúdo"
                           />
-                          {v.thumbnailUrl
-                            ? <img className="thumb" src={v.thumbnailUrl} alt="" />
-                            : <span className="play">{v.mediaType === 'image' ? '🖼️' : '▶'}</span>}
-                          <span className="type">{v.postUrl.includes('/reel/') ? 'REEL' : 'POST'} · {v.mediaType === 'image' ? 'PNG' : 'MP4'}</span>
+                          {v.videoUrl ? (
+                            <video
+                              ref={(el) => { videoRefs.current.set(v.id, el); }}
+                              className="native"
+                              src={v.videoUrl}
+                              poster={v.thumbnailUrl ?? undefined}
+                              controls
+                              muted
+                              loop
+                              playsInline
+                              autoPlay
+                              preload="metadata"
+                            />
+                          ) : instagramEmbedUrl(v.postUrl) && !embedFailed[v.id] ? (
+                            <iframe
+                              className="embed"
+                              title={`Prévia do Instagram de @${v.sourceUsername}`}
+                              src={instagramEmbedUrl(v.postUrl)!}
+                              loading="lazy"
+                              scrolling="no"
+                              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                              allowFullScreen
+                              onError={() => setEmbedFailed((f) => ({ ...f, [v.id]: true }))}
+                            />
+                          ) : (
+                            <div className="embed-fallback">
+                              <span style={{ fontSize: 28 }}>▶</span>
+                              <span>Não foi possível carregar a prévia aqui.</span>
+                              <a href={v.postUrl} target="_blank" rel="noreferrer">Assistir no Instagram ↗</a>
+                            </div>
+                          )}
+                          <span className="type">{isReelPost(v.postUrl) ? 'REEL' : 'POST'} · {v.mediaType === 'image' ? 'PNG' : 'MP4'}</span>
                         </div>
                         <div className="feedbody">
                           <p className="cap">{v.caption || '(sem legenda)'}</p>
                           <small>❤️ {v.likes ?? '—'} · 💬 {v.comments ?? '—'} · status: {v.status}</small>
                           <small><a href={v.postUrl} target="_blank" rel="noreferrer">Abrir no Instagram ↗</a></small>
                           <div className="feedactions">
+                            <button className="btn ghost" onClick={() => toggleSound(v)}>{muted[v.id] !== false ? '🔇 Mudo' : '🔊 Com som'}</button>
                             <button className="btn" onClick={() => downloadVideo(v)}>⬇ Baixar</button>
                             <button className="btn ghost" onClick={() => run(() => api('/api/post', 'POST', { videoIds: [v.id] }), 'Conteúdo enviado para a fila de postagem.')}>Postar agora</button>
                           </div>
+                          {v.videoUrl
+                            ? <small className="soundhint">{muted[v.id] !== false ? 'Vídeo mudo por padrão — toque em “Mudo” para ouvir.' : 'Som ativado.'}</small>
+                            : <small className="soundhint">{muted[v.id] !== false ? 'Vídeo mudo por padrão — toque no play do vídeo e no alto-falante do player do Instagram para ouvir.' : 'Para ouvir, toque no alto-falante do player do Instagram dentro da prévia.'}</small>}
                         </div>
                       </article>
                     ))}
