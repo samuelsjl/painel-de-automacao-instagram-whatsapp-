@@ -450,6 +450,109 @@ export async function syncWhatsAppContacts(): Promise<{
   }
 }
 
+// Envio real ao WhatsApp: conecta com a sessão pareada, localiza cada
+// grupo pelo nome (groupFetchAllParticipating) e envia o vídeo com a
+// legenda original + link do post. Sem arquivo de vídeo (posts de
+// terceiros não entregam MP4 — ver README), envia a imagem da capa se
+// houver, senão o texto com legenda + link. Sem pareamento, devolve
+// ok:false para todos, sem inventar envio.
+export interface VideoToSend {
+  id: number;
+  caption: string;
+  postUrl: string;
+  videoUrl: string | null;
+  thumbnailUrl: string | null;
+}
+
+export interface SendResult {
+  videoId: number;
+  group: string;
+  ok: boolean;
+  error?: string;
+}
+
+export async function sendVideosToGroups(
+  videos: VideoToSend[],
+  groupNames: string[],
+): Promise<SendResult[]> {
+  const failAll = (error: string): SendResult[] =>
+    videos.flatMap((v) => groupNames.map((g) => ({ videoId: v.id, group: g, ok: false, error })));
+  const { sock, persist } = await openSocket();
+  try {
+    const creds = (sock.authState as { creds: AuthenticationCreds }).creds;
+    if (!creds.registered) {
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      return failAll('whatsapp-nao-conectado');
+    }
+    const state = await waitForConnection(sock, 25_000);
+    if (state !== 'open') {
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      return failAll('whatsapp-nao-abriu');
+    }
+    const all = await Promise.race([
+      sock.groupFetchAllParticipating(),
+      sleep(20_000).then(() => {
+        throw new PairingError('TIMEOUT');
+      }),
+    ]).catch((e: unknown) => {
+      if (e instanceof PairingError) throw e;
+      throw new PairingError('CONNECTION_FAILED');
+    });
+    const jidByName = new Map<string, string>();
+    for (const meta of Object.values(all)) {
+      const subject = String((meta as { subject?: string }).subject ?? '').trim();
+      if (subject) jidByName.set(subject.toLowerCase(), (meta as { id: string }).id);
+    }
+    const results: SendResult[] = [];
+    for (const video of videos) {
+      const text = `${video.caption ? `${video.caption}\n\n` : ''}${video.postUrl}`;
+      for (const name of groupNames) {
+        const jid = jidByName.get(name.toLowerCase());
+        if (!jid) {
+          results.push({ videoId: video.id, group: name, ok: false, error: 'grupo-nao-encontrado-no-whatsapp' });
+          continue;
+        }
+        try {
+          if (video.videoUrl) {
+            await sock.sendMessage(jid, { video: { url: video.videoUrl }, caption: text });
+          } else if (video.thumbnailUrl) {
+            await sock.sendMessage(jid, { image: { url: video.thumbnailUrl }, caption: text });
+          } else {
+            await sock.sendMessage(jid, { text });
+          }
+          results.push({ videoId: video.id, group: name, ok: true });
+        } catch (e) {
+          console.error('[whatsapp] falha ao enviar ao grupo', name, ':', e instanceof Error ? e.message : String(e));
+          results.push({ videoId: video.id, group: name, ok: false, error: 'falha-envio' });
+        }
+      }
+    }
+    await persist();
+    try {
+      sock.end(undefined);
+    } catch {
+      // ignore
+    }
+    return results;
+  } catch (e) {
+    try {
+      sock.end(undefined);
+    } catch {
+      // ignore
+    }
+    if (e instanceof PairingError) throw e;
+    throw new PairingError('CONNECTION_FAILED');
+  }
+}
+
 export function pairingErrorMessage(e: unknown): string {
   if (e instanceof PairingError) {
     switch (e.message) {

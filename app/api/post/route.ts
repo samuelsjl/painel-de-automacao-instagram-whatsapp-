@@ -1,14 +1,14 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
+import { pairingErrorMessage, sendVideosToGroups } from '@/lib/whatsapp';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
-// Enfileira os vídeos baixados para postagem nos grupos ativos.
-// Aceita seleção manual: body { videoIds?: number[], groupIds?: number[] }.
-// Sem seleção, enfileira todos os baixados. Cada postagem leva vídeo +
-// legenda original + link do post. O envio real ao WhatsApp usa a sessão
-// pareada do WhatsApp Web (agente de postagem); aqui o vídeo vai para
-// "na_fila" e o log registra.
+// Posta de verdade nos grupos: conecta com a sessão pareada do
+// WhatsApp Web e envia cada vídeo (ou a capa, ou só o texto) com a
+// legenda original + link do post. Sem WhatsApp conectado, bloqueia
+// com 409 — não marca como postado sem enviar.
 export async function POST(req: Request) {
   const body = await req.json().catch(() => ({}));
   const db = await loadDb();
@@ -27,10 +27,37 @@ export async function POST(req: Request) {
   const pending = Array.isArray(body.videoIds) && body.videoIds.length > 0
     ? db.videos.filter((v) => body.videoIds.map(Number).includes(v.id) && v.status === 'baixado')
     : db.videos.filter((v) => v.status === 'baixado');
-  for (const video of pending) video.status = 'na_fila';
-  if (pending.length > 0) {
-    logActivity(db, 'post', `${pending.length} vídeo(s) enfileirado(s) para ${targetGroups.length} grupo(s).`);
+  if (pending.length === 0) {
+    return NextResponse.json({ error: 'Nenhum conteúdo baixado para postar.', queued: 0 }, { status: 409 });
   }
+  let results;
+  try {
+    results = await sendVideosToGroups(
+      pending.map((v) => ({ id: v.id, caption: v.caption, postUrl: v.postUrl, videoUrl: v.videoUrl, thumbnailUrl: v.thumbnailUrl })),
+      targetGroups.map((g) => g.name),
+    );
+  } catch (e) {
+    return NextResponse.json({ error: pairingErrorMessage(e), queued: 0 }, { status: 502 });
+  }
+  const sent = results.filter((r) => r.ok);
+  const failed = results.filter((r) => !r.ok);
+  const sentVideoIds = new Set(sent.map((r) => r.videoId));
+  for (const video of pending) {
+    if (sentVideoIds.has(video.id)) video.status = 'postado';
+    else if (results.some((r) => r.videoId === video.id)) video.status = 'erro';
+  }
+  logActivity(
+    db,
+    'post',
+    sent.length > 0
+      ? `${sent.length} postagem(ns) enviada(s) ao WhatsApp para ${new Set(sent.map((r) => r.group)).size} grupo(s).${failed.length > 0 ? ` ${failed.length} falharam: ${[...new Set(failed.map((r) => `${r.group} (${r.error})`))].join(', ')}.` : ''}`
+      : `Nenhuma postagem enviada: ${[...new Set(failed.map((r) => `${r.group} (${r.error})`))].join(', ')}.`,
+  );
   await saveDb(db);
-  return NextResponse.json({ queued: pending.length, groups: targetGroups.map((g) => g.name) });
+  return NextResponse.json({
+    sent: sent.length,
+    failed: failed.length,
+    groups: [...new Set(sent.map((r) => r.group))],
+    failures: failed.map((r) => ({ videoId: r.videoId, group: r.group, error: r.error })),
+  });
 }

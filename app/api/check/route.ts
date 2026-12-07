@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
+import { sendVideosToGroups } from '@/lib/whatsapp';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,9 +29,25 @@ export async function GET(req: Request) {
     const video = db.videos.find((v) => v.id === item.videoId);
     const groups = db.groups.filter((g) => item.groupIds.includes(g.id) && g.enabled);
     if (db.settings.whatsappStatus === 'conectado' && video && groups.length > 0) {
-      item.status = 'postado';
-      video.status = 'postado';
-      postedScheduled++;
+      // Envia de verdade ao WhatsApp; só marca "postado" se ao menos
+      // um grupo recebeu.
+      let results: { ok: boolean }[] = [];
+      try {
+        results = await sendVideosToGroups(
+          [{ id: video.id, caption: video.caption, postUrl: video.postUrl, videoUrl: video.videoUrl, thumbnailUrl: video.thumbnailUrl }],
+          groups.map((g) => g.name),
+        );
+      } catch {
+        results = [];
+      }
+      if (results.some((r) => r.ok)) {
+        item.status = 'postado';
+        video.status = 'postado';
+        postedScheduled++;
+      } else {
+        item.status = 'erro';
+        failedScheduled++;
+      }
     } else {
       item.status = 'erro';
       failedScheduled++;
