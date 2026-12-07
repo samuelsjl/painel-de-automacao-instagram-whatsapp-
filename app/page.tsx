@@ -315,19 +315,6 @@ export default function Page() {
     }
   };
 
-  // Histórico de atividades: apagar tudo ou uma atividade só, sempre
-  // com confirmação. Não apaga perfis, grupos, vídeos, contatos nem
-  // agendamentos — só o histórico.
-  const clearActivity = async () => {
-    if (!window.confirm('Apagar todo o histórico de atividades? Perfis, grupos, vídeos, contatos e agendamentos não serão apagados.')) return;
-    await run(() => api('/api/activity', 'DELETE'), 'Histórico de atividades apagado.');
-  };
-
-  const removeActivity = async (id: number) => {
-    if (!window.confirm('Remover esta atividade do histórico?')) return;
-    await run(() => api(`/api/activity/${id}`, 'DELETE'), 'Atividade removida.');
-  };
-
   const postNow = async (videoIds?: number[]) => {
     setErr('');
     setMsg('');
@@ -449,23 +436,11 @@ export default function Page() {
               </button>
             </div>
             <h2>Atividades recentes</h2>
-            {dash.activity.length > 0 && (
-              <div className="row">
-                <button className="btn ghost" onClick={clearActivity}>Limpar histórico</button>
-              </div>
-            )}
-            {dash.activity.length === 0 ? (
-              <p className="muted">Nenhuma atividade registrada.</p>
-            ) : (
-              <ul className="list">
-                {dash.activity.slice(0, 8).map((a) => (
-                  <li key={a.id} className="item">
-                    <span>{a.message}<small>{new Date(a.createdAt).toLocaleString('pt-BR')}</small></span>
-                    <button className="btn ghost" onClick={() => removeActivity(a.id)} title="Remover esta atividade">✕</button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <ul className="list">
+              {dash.activity.slice(0, 8).map((a) => (
+                <li key={a.id} className="item"><span>{a.message}<small>{new Date(a.createdAt).toLocaleString('pt-BR')}</small></span></li>
+              ))}
+            </ul>
           </div>
         </>
       )}
