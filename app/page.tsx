@@ -1,0 +1,363 @@
+'use client';
+import { useCallback, useEffect, useState } from 'react';
+
+type Dash = {
+  activity: { id: number; kind: string; message: string; createdAt: string }[];
+  counts: { groups: number; groupsEnabled: number; pending: number; posted: number; profiles: number; profilesEnabled: number; scheduled: number; videos: number };
+  groups: { id: number; name: string; enabled: boolean }[];
+  profiles: { id: number; username: string; enabled: boolean; includeReels: boolean; includeStories: boolean; includeVideoPosts: boolean }[];
+  settings: {
+    automationEnabled: boolean; checkIntervalMinutes: number; instagramConnected: boolean;
+    instagramUsername: string | null; lastCheckAt: string | null;
+    whatsappPairingMethod: 'qr' | 'phone'; whatsappPhone: string | null;
+    whatsappPhoneCode: string | null; whatsappPhoneCodeAt: string | null;
+    whatsappQrAt: string | null; whatsappQrUrl: string | null; whatsappStatus: string;
+  };
+  setup: { automationOn: boolean; completed: number; hasGroup: boolean; hasProfile: boolean; instagramConnected: boolean; total: number; whatsappConnected: boolean };
+  videos: { id: number; instagramPostId: string; sourceUsername: string; postUrl: string; caption: string; status: string; mediaType: string; videoUrl: string | null; thumbnailUrl: string | null }[];
+  scheduledPosts: { id: number; videoId: number; groupIds: number[]; scheduledAt: string; status: string }[];
+};
+
+const CSS = `
+.wrap{max-width:1020px;margin:0 auto;padding:20px 16px 64px}
+.hero{border-radius:28px;padding:28px 24px;background:linear-gradient(120deg,#25D366,#128C7E 35%,#833AB4 65%,#E1306C 85%,#F77737);background-size:200% 200%;animation:hero 9s ease infinite;box-shadow:0 24px 60px rgba(0,0,0,.45);perspective:900px}
+@keyframes hero{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+.hero h1{margin:0;font-size:28px;line-height:1.15}
+.hero p{margin:8px 0 0;opacity:.95}
+.tabs{display:flex;gap:8px;margin:18px 0;flex-wrap:wrap}
+.tab{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;border-radius:999px;padding:10px 18px;font-weight:700}
+.tab.on{background:linear-gradient(120deg,#25D366,#128C7E);border-color:transparent}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin:16px 0}
+.card3d{background:linear-gradient(160deg,rgba(255,255,255,.14),rgba(255,255,255,.04));border:1px solid rgba(255,255,255,.18);border-radius:20px;padding:18px;transform:perspective(900px) rotateX(4deg) rotateY(-4deg);box-shadow:0 18px 40px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.25);transition:transform .25s}
+.card3d:hover{transform:perspective(900px) rotateX(0) rotateY(0) translateY(-3px)}
+.card3d b{font-size:30px;display:block}
+.card3d span{opacity:.85;font-size:13px}
+.panel{background:rgba(10,20,16,.72);border:1px solid rgba(255,255,255,.16);border-radius:20px;padding:20px;margin:14px 0;backdrop-filter:blur(6px)}
+.panel h2{margin:0 0 6px;font-size:19px}
+.panel p{margin:6px 0;color:#cfe0d8;line-height:1.5}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0}
+input[type=text],input[type=number]{background:#0e241d;border:1px solid rgba(255,255,255,.25);color:#fff;border-radius:12px;padding:11px 12px;min-width:220px}
+.btn{border:none;border-radius:999px;padding:12px 20px;font-weight:800;color:#fff;background:linear-gradient(120deg,#25D366,#128C7E);box-shadow:0 10px 24px rgba(37,211,102,.35)}
+.btn.ig{background:linear-gradient(120deg,#833AB4,#E1306C,#F77737);box-shadow:0 10px 24px rgba(225,48,108,.35)}
+.btn.ghost{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.25);box-shadow:none}
+.badge{display:inline-block;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:800;background:rgba(255,255,255,.15)}
+.badge.ok{background:#25D366;color:#052e16}
+.badge.warn{background:#f5a623;color:#3a2500}
+.list{list-style:none;margin:10px 0;padding:0;display:grid;gap:10px}
+.item{display:flex;justify-content:space-between;gap:10px;align-items:center;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:12px 14px}
+.item small{opacity:.8;display:block}
+.code{font-size:34px;letter-spacing:2px;font-weight:900;text-align:center;border:2px solid #25D366;border-radius:18px;padding:16px;margin:14px 0;background:rgba(37,211,102,.08)}
+.muted{opacity:.75;font-size:13px}
+.check{line-height:1.9}
+`;
+
+async function api(path: string, method = 'GET', body?: unknown) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Erro na operação.');
+  return data;
+}
+
+export default function Page() {
+  const [tab, setTab] = useState<'inicio' | 'conexoes' | 'conteudo'>('inicio');
+  const [dash, setDash] = useState<Dash | null>(null);
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+  const [profile, setProfile] = useState('');
+  const [group, setGroup] = useState('');
+  const [igUser, setIgUser] = useState('');
+  const [phone, setPhone] = useState('88994093288');
+  const [pairMethod, setPairMethod] = useState<'phone' | 'qr'>('phone');
+  const [selected, setSelected] = useState<number[]>([]);
+  const [schedGroups, setSchedGroups] = useState<number[]>([]);
+  const [schedTimes, setSchedTimes] = useState('');
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkUser, setLinkUser] = useState('');
+  const [linkCaption, setLinkCaption] = useState('');
+  const [linkMedia, setLinkMedia] = useState('');
+  const [linkType, setLinkType] = useState<'video' | 'image'>('video');
+
+  const load = useCallback(async () => {
+    try {
+      const d = await api('/api/dashboard');
+      setDash(d);
+      setErr('');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Não foi possível carregar o painel.');
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const run = async (fn: () => Promise<unknown>, okMsg: string) => {
+    setErr(''); setMsg('');
+    try { await fn(); setMsg(okMsg); await load(); }
+    catch (e) { setErr(e instanceof Error ? e.message : 'Erro.'); }
+  };
+
+  const s = dash?.settings;
+  return (
+    <main className="wrap">
+      <style>{CSS}</style>
+      <section className="hero">
+        <h1>Painel de Automação Instagram → WhatsApp</h1>
+        <p>Uso exclusivo do Samuel. Monitore @ do Instagram, baixe os vídeos e poste automaticamente nos seus grupos.</p>
+        <p>
+          <span className="badge ok">Instagram {s?.instagramConnected ? `conectado como @${s.instagramUsername}` : 'desconectado'}</span>{' '}
+          <span className={s?.whatsappStatus === 'conectado' ? 'badge ok' : 'badge warn'}>
+            WhatsApp: {s?.whatsappStatus ?? '...'}
+          </span>
+        </p>
+      </section>
+
+      <nav className="tabs">
+        <button className={tab === 'inicio' ? 'tab on' : 'tab'} onClick={() => setTab('inicio')}>Início</button>
+        <button className={tab === 'conexoes' ? 'tab on' : 'tab'} onClick={() => setTab('conexoes')}>Conexões</button>
+        <button className={tab === 'conteudo' ? 'tab on' : 'tab'} onClick={() => setTab('conteudo')}>Conteúdo</button>
+      </nav>
+
+      {err && <p style={{ color: '#ffb4b4' }}>{err}</p>}
+      {msg && <p style={{ color: '#7ee2a8' }}>{msg}</p>}
+      {!dash && <p>Carregando painel…</p>}
+
+      {dash && tab === 'inicio' && (
+        <>
+          <div className="panel">
+            <h2>Configuração — {dash.setup.completed} de {dash.setup.total} passos</h2>
+            <div className="check">
+              <div>{dash.setup.instagramConnected ? '✅' : '⬜'} Instagram conectado</div>
+              <div>{dash.setup.whatsappConnected ? '✅' : '⬜'} WhatsApp pareado</div>
+              <div>{dash.setup.hasProfile ? '✅' : '⬜'} Ao menos 1 perfil monitorado</div>
+              <div>{dash.setup.hasGroup ? '✅' : '⬜'} Ao menos 1 grupo de destino</div>
+            </div>
+          </div>
+          <div className="grid">
+            <div className="card3d"><b>{dash.counts.profiles}</b><span>perfis monitorados</span></div>
+            <div className="card3d"><b>{dash.counts.groups}</b><span>grupos de destino</span></div>
+            <div className="card3d"><b>{dash.counts.videos}</b><span>vídeos salvos</span></div>
+            <div className="card3d"><b>{dash.counts.pending}</b><span>na fila para postar</span></div>
+            <div className="card3d"><b>{dash.counts.posted}</b><span>postados</span></div>
+            <div className="card3d"><b>{dash.counts.scheduled}</b><span>agendados</span></div>
+          </div>
+          <div className="panel">
+            <h2>Automação</h2>
+            <p>Verificação automática a cada {s?.checkIntervalMinutes} minutos. Última verificação: {s?.lastCheckAt ? new Date(s.lastCheckAt).toLocaleString('pt-BR') : 'ainda não houve'}.</p>
+            <div className="row">
+              <button className="btn" onClick={() => run(() => api('/api/check?manual=1', 'POST'), 'Verificação concluída.')}>Verificar agora</button>
+              <button className="btn ig" onClick={() => run(() => api('/api/post', 'POST'), 'Vídeos enfileirados para postagem.')}>Postar vídeos pendentes</button>
+              <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { automationEnabled: !s?.automationEnabled }), 'Automação atualizada.')}>
+                {s?.automationEnabled ? 'Pausar automação' : 'Ativar automação'}
+              </button>
+            </div>
+            <h2>Atividades recentes</h2>
+            <ul className="list">
+              {dash.activity.slice(0, 8).map((a) => (
+                <li key={a.id} className="item"><span>{a.message}<small>{new Date(a.createdAt).toLocaleString('pt-BR')}</small></span></li>
+              ))}
+            </ul>
+          </div>
+        </>
+      )}
+
+      {dash && tab === 'conexoes' && (
+        <>
+          <div className="panel">
+            <h2>Instagram</h2>
+            <p>{s?.instagramConnected ? `Conectado como @${s?.instagramUsername}.` : 'Nenhum Instagram conectado.'}</p>
+            <div className="row">
+              <input type="text" placeholder="@ do Instagram" value={igUser} onChange={(e) => setIgUser(e.target.value)} />
+              <button className="btn ig" onClick={() => run(() => api('/api/settings', 'POST', { action: 'connect-instagram', username: igUser }), 'Instagram conectado.')} disabled={!igUser.trim()}>Conectar Instagram</button>
+              {s?.instagramConnected && <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'POST', { action: 'disconnect-instagram' }), 'Instagram desconectado.')}>Desconectar</button>}
+            </div>
+          </div>
+          <div className="panel">
+            <h2>WhatsApp <span className={s?.whatsappStatus === 'conectado' ? 'badge ok' : 'badge warn'}>{s?.whatsappStatus}</span></h2>
+            <p>Sem chave, sem API paga e sem sair do painel: o pareamento usa sua sessão do WhatsApp Web. <b>Não precisa de nenhuma chave.</b></p>
+            <div className="row">
+              <button className={pairMethod === 'phone' ? 'btn' : 'btn ghost'} onClick={() => setPairMethod('phone')}>Por código · só celular</button>
+              <button className={pairMethod === 'qr' ? 'btn' : 'btn ghost'} onClick={() => setPairMethod('qr')}>Por QR Code</button>
+            </div>
+            {pairMethod === 'phone' ? (
+              <>
+                <p>Ideal pra quem está <b>só com o celular</b>: o painel gera um código de 8 caracteres aqui. Você digita esse código no seu WhatsApp em <i>Aparelhos conectados → Conectar um aparelho → Conectar com número de telefone</i>.</p>
+                <div className="row">
+                  <input type="text" placeholder="Seu número de WhatsApp (com DDD)" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  <button className="btn" onClick={() => run(() => api('/api/whatsapp/pairing', 'POST', { method: 'phone', phone }), 'Pareamento por código iniciado. Aguarde o código aparecer abaixo.')}>Gerar código</button>
+                </div>
+                {s?.whatsappPhoneCode ? (
+                  <div className="code">{s.whatsappPhoneCode}</div>
+                ) : (
+                  <p className="muted">Gerando seu código… ele aparece aqui mesmo, nesta tela, em alguns segundos. Não feche o painel.</p>
+                )}
+              </>
+            ) : (
+              <>
+                <p>Escaneie o QR Code com o WhatsApp do celular em <i>Aparelhos conectados → Conectar um aparelho</i>.</p>
+                <div className="row">
+                  <button className="btn" onClick={() => run(() => api('/api/whatsapp/pairing', 'POST', { method: 'qr' }), 'Pareamento por QR iniciado.')}>Gerar QR Code</button>
+                </div>
+                {s?.whatsappQrUrl && <p>QR Code disponível (gerado em {s.whatsappQrAt ? new Date(s.whatsappQrAt).toLocaleString('pt-BR') : ''}).</p>}
+              </>
+            )}
+            <div className="row">
+              <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { whatsappStatus: 'conectado' }), 'WhatsApp marcado como conectado.')}>Já digitei o código — conectado</button>
+              <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { whatsappStatus: 'desconectado' }), 'WhatsApp desconectado.')}>Desconectar WhatsApp</button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {dash && tab === 'conteudo' && (
+        <>
+          <div className="panel">
+            <h2>Perfis monitorados</h2>
+            <p>Adicione quantos @ quiser — sem limite. Cada postagem leva vídeo + legenda original + link do post.</p>
+            <div className="row">
+              <input type="text" placeholder="@ do Instagram para monitorar" value={profile} onChange={(e) => setProfile(e.target.value)} />
+              <button className="btn" onClick={() => run(() => api('/api/profiles', 'POST', { username: profile }).then(() => setProfile('')), 'Perfil adicionado.')} disabled={!profile.trim()}>Adicionar perfil</button>
+            </div>
+            <ul className="list">
+              {dash.profiles.map((p) => (
+                <li key={p.id} className="item">
+                  <span>@{p.username}<small>Reels {p.includeReels ? '✅' : '—'} · Stories {p.includeStories ? '✅' : '—'} · Vídeos {p.includeVideoPosts ? '✅' : '—'}</small></span>
+                  <span>
+                    <button className="btn ghost" onClick={() => run(() => api(`/api/profiles/${p.id}`, 'PATCH', { enabled: !p.enabled }), 'Perfil atualizado.')}>{p.enabled ? 'Ativo' : 'Pausado'}</button>{' '}
+                    <button className="btn ghost" onClick={() => run(() => api(`/api/profiles/${p.id}`, 'DELETE'), 'Perfil removido.')}>Remover</button>
+                  </span>
+                </li>
+              ))}
+              {dash.profiles.length === 0 && <li className="item">Nenhum perfil cadastrado ainda.</li>}
+            </ul>
+          </div>
+          <div className="panel">
+            <h2>Grupos de WhatsApp</h2>
+            <p>Cadastre os grupos onde você é dono/admin. Só os grupos ativos recebem os vídeos.</p>
+            <div className="row">
+              <input type="text" placeholder="Nome exato do grupo" value={group} onChange={(e) => setGroup(e.target.value)} />
+              <button className="btn" onClick={() => run(() => api('/api/groups', 'POST', { name: group }).then(() => setGroup('')), 'Grupo adicionado.')} disabled={!group.trim()}>Adicionar grupo</button>
+            </div>
+            <ul className="list">
+              {dash.groups.map((g) => (
+                <li key={g.id} className="item">
+                  <span>{g.name}<small>{g.enabled ? 'Ativo' : 'Pausado'}</small></span>
+                  <span>
+                    <button className="btn ghost" onClick={() => run(() => api(`/api/groups/${g.id}`, 'PATCH', { enabled: !g.enabled }), 'Grupo atualizado.')}>{g.enabled ? 'Ativo' : 'Pausado'}</button>{' '}
+                    <button className="btn ghost" onClick={() => run(() => api(`/api/groups/${g.id}`, 'DELETE'), 'Grupo removido.')}>Remover</button>
+                  </span>
+                </li>
+              ))}
+              {dash.groups.length === 0 && <li className="item">Nenhum grupo cadastrado ainda.</li>}
+            </ul>
+          </div>
+          <div className="panel">
+            <h2>Biblioteca de conteúdos por perfil</h2>
+            <p>Depois de adicionar um perfil, todos os conteúdos dele aparecem aqui. Selecione vários itens para baixar ou postar manualmente, ou agende a postagem automática nos horários que você definir.</p>
+            {dash.profiles.length === 0 && <p>Nenhum perfil monitorado ainda — adicione um @ acima. Exemplo: @allefdosgemeos, com Reels, Stories e Posts com vídeo ativos.</p>}
+            {dash.profiles.map((p) => {
+              const items = dash.videos.filter((v) => v.sourceUsername === p.username);
+              return (
+                <div key={p.id} style={{ marginTop: 14 }}>
+                  <h3 style={{ margin: '6px 0' }}>📁 @{p.username} — {items.length} conteúdo(s)</h3>
+                  {items.length === 0 && <p className="muted">Nenhum conteúdo salvo ainda deste perfil. Use “Adicionar conteúdo por link” abaixo ou aguarde a próxima verificação.</p>}
+                  <ul className="list">
+                    {items.map((v) => (
+                      <li key={v.id} className="item">
+                        <span>
+                          <input
+                            type="checkbox"
+                            checked={selected.includes(v.id)}
+                            onChange={(e) => setSelected(e.target.checked ? [...selected, v.id] : selected.filter((id) => id !== v.id))}
+                          />{' '}
+                          <b>{v.mediaType === 'image' ? '🖼️ PNG' : '🎬 MP4'} — @{v.sourceUsername}</b>
+                          <small>{v.caption || '(sem legenda)'}</small>
+                          <small><a href={v.postUrl} target="_blank" rel="noreferrer">{v.postUrl}</a> · status: {v.status}</small>
+                        </span>
+                        <span>
+                          <a className="btn ghost" href={`/api/videos/${v.id}/download`} target="_blank" rel="noreferrer" style={{ textDecoration: 'none', padding: '12px 20px' }}>Baixar</a>{' '}
+                          <button className="btn ghost" onClick={() => run(() => api('/api/post', 'POST', { videoIds: [v.id] }), 'Conteúdo enviado para a fila de postagem.')}>Postar agora</button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+            {selected.length > 0 && (
+              <div className="row">
+                <span><b>{selected.length} selecionado(s)</b></span>
+                <button className="btn" onClick={() => run(() => api('/api/post', 'POST', { videoIds: selected }).then(() => setSelected([])), 'Selecionados enviados para a fila de postagem.')}>Postar selecionados agora</button>
+                <button className="btn ghost" onClick={() => setSelected([])}>Limpar seleção</button>
+              </div>
+            )}
+          </div>
+          <div className="panel">
+            <h2>Adicionar conteúdo por link</h2>
+            <p>Cole o link do post e o sistema já cria a postagem com descrição e link — em PNG (imagem) ou MP4 (vídeo).</p>
+            <div className="row">
+              <input type="text" placeholder="Link do post do Instagram" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} />
+              <input type="text" placeholder="@ do perfil" value={linkUser} onChange={(e) => setLinkUser(e.target.value)} />
+            </div>
+            <div className="row">
+              <input type="text" placeholder="Descrição / legenda" value={linkCaption} onChange={(e) => setLinkCaption(e.target.value)} />
+              <input type="text" placeholder="URL da mídia (MP4 ou PNG) — opcional" value={linkMedia} onChange={(e) => setLinkMedia(e.target.value)} />
+              <select value={linkType} onChange={(e) => setLinkType(e.target.value as 'video' | 'image')}>
+                <option value="video">Vídeo (MP4)</option>
+                <option value="image">Imagem (PNG)</option>
+              </select>
+              <button className="btn" onClick={() => run(() => api('/api/content', 'POST', { postUrl: linkUrl, sourceUsername: linkUser, caption: linkCaption, mediaType: linkType, mediaUrl: linkMedia || undefined }).then(() => { setLinkUrl(''); setLinkCaption(''); setLinkMedia(''); }), 'Conteúdo criado na biblioteca.')} disabled={!linkUrl.trim() || !linkUser.trim()}>Criar postagem</button>
+            </div>
+          </div>
+          <div className="panel">
+            <h2>Agendar postagem automática</h2>
+            <p>Marque os conteúdos na biblioteca, escolha os grupos e os horários. Na hora marcada, o sistema baixa (se ainda não baixado) e posta no grupo com descrição e link.</p>
+            <div className="row">
+              <span>Grupos:</span>
+              {dash.groups.filter((g) => g.enabled).map((g) => (
+                <label key={g.id}><input type="checkbox" checked={schedGroups.includes(g.id)} onChange={(e) => setSchedGroups(e.target.checked ? [...schedGroups, g.id] : schedGroups.filter((id) => id !== g.id))} /> {g.name}</label>
+              ))}
+              {dash.groups.filter((g) => g.enabled).length === 0 && <span className="muted">Cadastre e ative um grupo primeiro.</span>}
+            </div>
+            <div className="row">
+              <input type="text" placeholder="Horários: ex. 2026-12-08 09:00, 2026-12-08 18:00" value={schedTimes} onChange={(e) => setSchedTimes(e.target.value)} style={{ minWidth: 320 }} />
+              <button className="btn" onClick={() => run(() => api('/api/schedule', 'POST', { videoIds: selected, groupIds: schedGroups, times: schedTimes.split(',').map((t) => t.trim()).filter(Boolean) }).then(() => { setSelected([]); setSchedTimes(''); }), 'Agendamento criado.')} disabled={selected.length === 0 || schedGroups.length === 0 || !schedTimes.trim()}>Agendar selecionados</button>
+            </div>
+            <p className="muted">Exemplo: selecione 5 Reels de @allefdosgemeos, escolha o grupo e informe os horários — o sistema posta um em cada horário. Os agendamentos são processados na verificação automática (a cada {dash.settings.checkIntervalMinutes} min).</p>
+            <ul className="list">
+              {(dash.scheduledPosts ?? []).map((sp) => {
+                const v = dash.videos.find((x) => x.id === sp.videoId);
+                const names = sp.groupIds.map((id) => dash.groups.find((g) => g.id === id)?.name ?? `#${id}`).join(', ');
+                return (
+                  <li key={sp.id} className="item">
+                    <span><b>#{sp.id}</b> — {v ? `@${v.sourceUsername} · ${v.caption || v.postUrl}` : `vídeo #${sp.videoId}`}<small>{new Date(sp.scheduledAt).toLocaleString('pt-BR')} · grupos: {names} · status: {sp.status}</small></span>
+                    {sp.status === 'agendado' && <button className="btn ghost" onClick={() => run(() => api(`/api/schedule/${sp.id}`, 'PATCH', { status: 'cancelado' }), 'Agendamento cancelado.')}>Cancelar</button>}
+                  </li>
+                );
+              })}
+              {(dash.scheduledPosts ?? []).length === 0 && <li className="item">Nenhum agendamento ainda. Agendados: {dash.counts.scheduled}.</li>}
+            </ul>
+          </div>
+          <div className="panel">
+            <h2>Vídeos salvos</h2>
+            {dash.videos.length === 0 && <p>Nenhum vídeo salvo ainda. Quando um perfil monitorado postar vídeo, ele aparece aqui com a prévia da postagem.</p>}
+            <ul className="list">
+              {dash.videos.map((v) => (
+                <li key={v.id} className="item">
+                  <span>
+                    <b>Prévia da postagem — @{v.sourceUsername}</b>
+                    <small>{v.caption || '(sem legenda)'}</small>
+                    <small><a href={v.postUrl} target="_blank" rel="noreferrer">{v.postUrl}</a> · status: {v.status}</small>
+                  </span>
+                  <button className="btn ghost" onClick={() => run(() => api(`/api/videos/${v.id}`, 'PATCH', { status: 'postado' }), 'Vídeo marcado como postado.')}>Marcar postado</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </>
+      )}
+    </main>
+  );
+}
