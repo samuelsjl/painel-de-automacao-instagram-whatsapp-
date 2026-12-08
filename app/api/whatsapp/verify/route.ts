@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import { checkWhatsAppConnection, clearWhatsAppAuth } from '@/lib/whatsapp';
+import { checkWhatsAppConnection, clearWhatsAppAuth } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import { pairingErrorMessage, sendVideosToGroups } from '@/lib/whatsapp';
+import { pairingErrorMessage, sendVideosToGroups } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;

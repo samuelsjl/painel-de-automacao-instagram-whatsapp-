@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import { pairingErrorMessage, pairingIdentityMatches, requestPairingCode } from '@/lib/whatsapp';
+import { pairingErrorMessage, pairingIdentityMatches, requestPairingCode } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;

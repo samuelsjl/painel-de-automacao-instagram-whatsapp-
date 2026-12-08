@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { warmWhatsAppSession } from '@/lib/whatsapp';
+import { warmWhatsAppSession } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;

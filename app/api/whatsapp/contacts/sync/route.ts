@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, nextId, saveDb } from '@/lib/db';
-import { pairingErrorMessage, syncWhatsAppContacts } from '@/lib/whatsapp';
+import { pairingErrorMessage, syncWhatsAppContacts } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;

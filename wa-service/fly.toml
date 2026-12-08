@@ -1,0 +1,42 @@
+# Fly.io — serviço persistente do WhatsApp (Baileys).
+# app = "painel-whatsapp"  # troque pelo nome do app criado no fly launch
+# primary_region = "gru"   # São Paulo, perto do usuário
+#
+# [build]
+#   dockerfile = "wa-service/Dockerfile"
+#
+# [[mounts]]
+#   source = "wa_auth"
+#   destination = "/app/wa-auth"
+#
+# [[services]]
+#   internal_port = 3001
+#   protocol = "tcp"
+#   auto_stop_machines = false
+#   auto_start_machines = true
+#   min_machines_running = 1
+#   [[services.ports]]
+#     port = 443
+#     handlers = ["tls", "http"]
+#
+# O arquivo acima está comentado de propósito: o `fly launch` gera o
+# fly.toml com o nome do app e a região. Use-o como referência.
+app = "painel-whatsapp"
+primary_region = "gru"
+
+[build]
+  dockerfile = "wa-service/Dockerfile"
+
+[[mounts]]
+  source = "wa_auth"
+  destination = "/app/wa-auth"
+
+[[services]]
+  internal_port = 3001
+  protocol = "tcp"
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]

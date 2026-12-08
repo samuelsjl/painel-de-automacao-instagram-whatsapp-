@@ -1,0 +1,353 @@
+// Serviço persistente do WhatsApp (Baileys) — sempre ligado.
+//
+// Por que existe: no serverless da Vercel cada função morre aos 60 s.
+// O socket do Baileys morria junto, a identidade trocava e o WhatsApp
+// rejeitava o código mesmo dentro do prazo (caso MC33-ZTAH, 22:11 de
+// 2026-12-07: código com 25 s restantes e erro "Não foi possível
+// conectar o dispositivo"). Aqui o processo fica vivo: o socket abre
+// uma vez, reconecta sozinho quando cai, e o código de pareamento e a
+// confirmação acontecem na MESMA sessão.
+//
+// O painel continua na Vercel; só o WhatsApp vive aqui. O painel fala
+// com este serviço por HTTP (ver ../lib/wa-service.ts) quando a
+// variável WA_SERVICE_URL estiver configurada. Sem ela, o painel usa
+// o Baileys local (serverless, instável) como antes.
+//
+// Segurança: todas as rotas (menos /health) exigem o header
+// `x-wa-service-token` igual a WA_SERVICE_TOKEN. Nunca coloque esse
+// token no código nem no README — ele vai como variável de ambiente
+// no Railway/Fly.io e na Vercel. As credenciais da identidade
+// (wa-auth-*) ficam no disco persistente deste serviço e, quando
+// BLOB_READ_WRITE_TOKEN estiver configurado, também são espelhadas no
+// Vercel Blob com o mesmo prefixo que o painel usa, para o fallback
+// local continuar funcionando.
+//
+// API:
+//   GET  /health          { ok, connected, registered, uptimeSeconds }
+//   POST /pairing {phone} { code, expiresAt, generatedInMs } | 409 ALREADY_REGISTERED | 429 RATE_LIMITED
+//   POST /verify {timeoutMs?} { connected, registered, loggedOut }
+//   POST /send   {videos:[{id,caption,postUrl,videoUrl,thumbnailUrl}], groups:[nome]}
+//   POST /contacts/sync  { connected, groups, contacts }
+//   POST /warm            { ready, ms }
+//   POST /disconnect      { ok } — limpa a identidade (logout)
+//   GET  /status          { connected, registered, pendingCode, phoneCodeExpiresAt }
+import http from 'node:http';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import makeWASocket, {
+  DisconnectReason,
+  initAuthCreds,
+  makeCacheableSignalKeyStore,
+  useMultiFileAuthState,
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 3001);
+const AUTH_DIR = process.env.WA_AUTH_DIR || path.join(__dirname, 'wa-auth');
+const STATE_FILE = path.join(AUTH_DIR, 'pairing-state.json');
+const CODE_TTL_MS = 60_000;
+const BLOB_TOKEN = process.env.BLOB_READ_WRITE_TOKEN || '';
+const SERVICE_TOKEN = process.env.WA_SERVICE_TOKEN || '';
+const logger = pino({ level: 'silent' });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const startedAt = Date.now();
+
+// --- estado do código pendente (memória + disco, sobrevive a restart) ---
+let pairingState = { code: null, expiresAt: null, phone: null };
+async function loadPairingState() {
+  try {
+    const raw = await fs.readFile(STATE_FILE, 'utf8');
+    const s = JSON.parse(raw);
+    if (s.expiresAt && Date.parse(s.expiresAt) > Date.now()) pairingState = s;
+  } catch { /* sem estado pendente */ }
+}
+async function savePairingState() {
+  try {
+    await fs.mkdir(AUTH_DIR, { recursive: true });
+    await fs.writeFile(STATE_FILE, JSON.stringify(pairingState));
+  } catch { /* best-effort */ }
+}
+async function clearPairingState() {
+  pairingState = { code: null, expiresAt: null, phone: null };
+  await savePairingState();
+}
+
+// --- espelho das credenciais no Vercel Blob (best-effort) ---
+async function saveAuthToBlob() {
+  if (!BLOB_TOKEN) return;
+  try {
+    const { put } = await import('@vercel/blob');
+    const files = await fs.readdir(AUTH_DIR);
+    for (const file of files) {
+      if (file === 'pairing-state.json') continue;
+      const data = await fs.readFile(path.join(AUTH_DIR, file));
+      await put(`wa-auth-${file}`, data, { access: 'public', addRandomSuffix: false, contentType: 'application/json', token: BLOB_TOKEN });
+    }
+  } catch { /* best-effort: o disco persistente é a fonte principal */ }
+}
+async function loadAuthFromBlob() {
+  if (!BLOB_TOKEN) return;
+  try {
+    const { list } = await import('@vercel/blob');
+    const { blobs } = await list({ prefix: 'wa-auth-', token: BLOB_TOKEN });
+    await fs.mkdir(AUTH_DIR, { recursive: true });
+    await Promise.all(blobs.map(async (blob) => {
+      const name = blob.pathname.slice('wa-auth-'.length);
+      if (!name || name.includes('/')) return;
+      const res = await fetch(blob.url, { cache: 'no-store' });
+      if (!res.ok) return;
+      await fs.writeFile(path.join(AUTH_DIR, name), Buffer.from(await res.arrayBuffer()));
+    }));
+  } catch { /* sem credenciais salvas ainda */ }
+}
+
+// --- socket persistente ---
+let sock = null;
+let saveCredsFn = null;
+let socketOpen = false;
+let lastDisconnectCode = null;
+
+async function openSocket() {
+  await fs.mkdir(AUTH_DIR, { recursive: true });
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  saveCredsFn = saveCreds;
+  const s = makeWASocket({
+    auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
+    logger,
+    printQRInTerminal: false,
+    browser: ['Painel Samuel', 'Chrome', '1.0'],
+    syncFullHistory: false,
+  });
+  s.ev.on('creds.update', async () => {
+    try { await saveCreds(); } catch { /* ignore */ }
+    void saveAuthToBlob();
+    if (s.authState?.creds?.registered) void clearPairingState();
+  });
+  s.ev.on('connection.update', (u) => {
+    if (u.connection === 'open') {
+      socketOpen = true;
+      lastDisconnectCode = null;
+      console.log('[wa-service] socket aberto');
+    }
+    if (u.connection === 'close') {
+      socketOpen = false;
+      const code = u.lastDisconnect?.error?.output?.statusCode;
+      lastDisconnectCode = code ?? null;
+      console.log('[wa-service] socket fechou, disconnect=', code);
+      if (code === DisconnectReason.loggedOut) {
+        console.log('[wa-service] logout detectado — identidade será limpa na próxima verificação');
+      }
+      // Baileys reconecta sozinho; se não reconectar em 30 s, recria o socket.
+      setTimeout(() => { if (!socketOpen) void recreateSocket(); }, 30_000);
+    }
+  });
+  return s;
+}
+async function recreateSocket() {
+  try { sock?.end(undefined); } catch { /* ignore */ }
+  try { sock = await openSocket(); } catch (e) { console.error('[wa-service] falha ao recriar socket:', e?.message ?? e); }
+}
+function waitForSocketOpen(timeoutMs) {
+  return new Promise((resolve) => {
+    if (sock?.ws?.isOpen) return resolve(true);
+    const wait = sock?.waitForSocketOpen;
+    if (typeof wait !== 'function') return resolve(false);
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    wait.call(sock).then(() => { clearTimeout(timer); resolve(true); }).catch(() => { clearTimeout(timer); resolve(false); });
+  });
+}
+async function waitForRegistered(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (sock?.authState?.creds?.registered) return true;
+    if (lastDisconnectCode === DisconnectReason.loggedOut) return false;
+    await sleep(500);
+  }
+  return sock?.authState?.creds?.registered ?? false;
+}
+async function waitForOpen(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (socketOpen && sock?.authState?.creds?.registered) return true;
+    if (lastDisconnectCode === DisconnectReason.loggedOut) return false;
+    await sleep(500);
+  }
+  return socketOpen && (sock?.authState?.creds?.registered ?? false);
+}
+function formatCode(raw) {
+  const clean = String(raw).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+}
+
+// --- HTTP ---
+function send(res, status, obj) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(obj));
+}
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return {}; }
+}
+function authorized(req) {
+  if (!SERVICE_TOKEN) return false;
+  return req.headers['x-wa-service-token'] === SERVICE_TOKEN;
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/health') {
+    return send(res, 200, { ok: true, connected: socketOpen && (sock?.authState?.creds?.registered ?? false), registered: sock?.authState?.creds?.registered ?? false, uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000) });
+  }
+  if (!authorized(req)) return send(res, 401, { error: 'unauthorized' });
+  if (req.method === 'GET' && url.pathname === '/status') {
+    return send(res, 200, { connected: socketOpen && (sock?.authState?.creds?.registered ?? false), registered: sock?.authState?.creds?.registered ?? false, pendingCode: pairingState.code, phoneCodeExpiresAt: pairingState.expiresAt, loggedOut: lastDisconnectCode === DisconnectReason.loggedOut });
+  }
+  if (req.method === 'POST' && url.pathname === '/warm') {
+    const t = Date.now();
+    const ready = await waitForSocketOpen(10_000);
+    return send(res, 200, { ready, ms: Date.now() - t });
+  }
+  if (req.method === 'POST' && url.pathname === '/pairing') {
+    const started = Date.now();
+    const body = await readBody(req);
+    const phone = String(body.phone ?? '').replace(/\D/g, '');
+    if (phone.length < 10) return send(res, 400, { error: 'Informe o número de WhatsApp com DDD.' });
+    const fullPhone = phone.startsWith('55') ? phone : `55${phone}`;
+    // Código ainda válido: devolve ele, sem descartar a identidade.
+    if (pairingState.code && pairingState.expiresAt && Date.parse(pairingState.expiresAt) - Date.now() > 15_000) {
+      return send(res, 200, { code: pairingState.code, expiresAt: pairingState.expiresAt, generatedInMs: 0, message: 'O código anterior ainda vale — use ele, sem gerar outro.' });
+    }
+    if (sock?.authState?.creds?.registered) {
+      const open = await waitForOpen(10_000);
+      return send(res, open ? 409 : 409, { error: open ? 'ALREADY_CONNECTED' : 'ALREADY_REGISTERED' });
+    }
+    // Identidade não registrada com código pendente expirado: descarta e recomeça limpo.
+    if (!sock?.authState?.creds?.registered && sock?.authState?.creds?.pairingCode) {
+      try { sock.end(undefined); } catch { /* ignore */ }
+      try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+      sock = await openSocket();
+    }
+    const opened = await waitForSocketOpen(10_000);
+    if (!opened) return send(res, 502, { error: 'TIMEOUT' });
+    try {
+      const code = await Promise.race([
+        sock.requestPairingCode(fullPhone),
+        sleep(12_000).then(() => { throw new Error('TIMEOUT'); }),
+      ]);
+      const formatted = formatCode(code);
+      const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
+      pairingState = { code: formatted, expiresAt, phone: fullPhone };
+      await savePairingState();
+      try { await saveCredsFn?.(); } catch { /* ignore */ }
+      await saveAuthToBlob();
+      console.log(`[wa-service] código gerado em ${Date.now() - started}ms`);
+      return send(res, 200, { code: formatted, expiresAt, generatedInMs: Date.now() - started });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error('[wa-service] requestPairingCode falhou:', msg);
+      if (/too many|rate limit|429/i.test(msg)) return send(res, 429, { error: 'RATE_LIMITED' });
+      return send(res, 502, { error: 'CONNECTION_FAILED' });
+    }
+  }
+  if (req.method === 'POST' && url.pathname === '/verify') {
+    const body = await readBody(req);
+    const timeoutMs = Math.min(Number(body.timeoutMs) || 20_000, 55_000);
+    const registered = await waitForRegistered(timeoutMs);
+    if (!registered) {
+      const loggedOut = lastDisconnectCode === DisconnectReason.loggedOut;
+      if (loggedOut) {
+        try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+        await clearPairingState();
+        sock = await openSocket();
+      }
+      return send(res, 200, { connected: false, registered: false, loggedOut });
+    }
+    const open = await waitForOpen(Math.max(3_000, timeoutMs - 5_000));
+    return send(res, 200, { connected: open, registered: true, loggedOut: false });
+  }
+  if (req.method === 'POST' && url.pathname === '/send') {
+    const body = await readBody(req);
+    const videos = Array.isArray(body.videos) ? body.videos : [];
+    const groups = Array.isArray(body.groups) ? body.groups : [];
+    if (!sock?.authState?.creds?.registered) return send(res, 200, { results: videos.flatMap((v) => groups.map((g) => ({ videoId: v.id, group: g, ok: false, error: 'whatsapp-nao-conectado' }))) });
+    const open = await waitForOpen(25_000);
+    if (!open) return send(res, 200, { results: videos.flatMap((v) => groups.map((g) => ({ videoId: v.id, group: g, ok: false, error: 'whatsapp-nao-abriu' }))) });
+    let all;
+    try {
+      all = await Promise.race([sock.groupFetchAllParticipating(), sleep(20_000).then(() => { throw new Error('TIMEOUT'); })]);
+    } catch { return send(res, 502, { error: 'CONNECTION_FAILED' }); }
+    const jidByName = new Map();
+    for (const meta of Object.values(all)) {
+      const subject = String(meta?.subject ?? '').trim();
+      if (subject) jidByName.set(subject.toLowerCase(), meta.id);
+    }
+    const results = [];
+    for (const video of videos) {
+      const text = `${video.caption ? `${video.caption}\n\n` : ''}${video.postUrl}`;
+      for (const name of groups) {
+        const jid = jidByName.get(String(name).toLowerCase());
+        if (!jid) { results.push({ videoId: video.id, group: name, ok: false, error: 'grupo-nao-encontrado-no-whatsapp' }); continue; }
+        try {
+          if (video.videoUrl) await sock.sendMessage(jid, { video: { url: video.videoUrl }, caption: text });
+          else if (video.thumbnailUrl) await sock.sendMessage(jid, { image: { url: video.thumbnailUrl }, caption: text });
+          else await sock.sendMessage(jid, { text });
+          results.push({ videoId: video.id, group: name, ok: true });
+        } catch (e) {
+          console.error('[wa-service] falha ao enviar ao grupo', name, ':', e?.message ?? e);
+          results.push({ videoId: video.id, group: name, ok: false, error: 'falha-envio' });
+        }
+      }
+    }
+    return send(res, 200, { results });
+  }
+  if (req.method === 'POST' && url.pathname === '/contacts/sync') {
+    if (!sock?.authState?.creds?.registered) return send(res, 200, { connected: false, groups: [], contacts: [] });
+    const open = await waitForOpen(25_000);
+    if (!open) return send(res, 200, { connected: false, groups: [], contacts: [] });
+    let all;
+    try {
+      all = await Promise.race([sock.groupFetchAllParticipating(), sleep(20_000).then(() => { throw new Error('TIMEOUT'); })]);
+    } catch { return send(res, 502, { error: 'CONNECTION_FAILED' }); }
+    const groups = [];
+    const contacts = [];
+    const seen = new Set();
+    for (const meta of Object.values(all)) {
+      const groupName = String(meta?.subject ?? '').trim();
+      if (!groupName) continue;
+      const participants = Array.isArray(meta?.participants) ? meta.participants : [];
+      const members = participants.filter((p) => typeof p.id === 'string' && p.id.endsWith('@s.whatsapp.net'));
+      groups.push({ name: groupName, memberCount: members.length });
+      for (const p of members) {
+        const phone = p.id.replace('@s.whatsapp.net', '').replace(/\D/g, '');
+        const key = `${groupName}|${phone}`;
+        if (!phone || seen.has(key)) continue;
+        seen.add(key);
+        contacts.push({ name: (p.notify ?? '').trim() || phone, phone, groupName });
+      }
+    }
+    return send(res, 200, { connected: true, groups, contacts });
+  }
+  if (req.method === 'POST' && url.pathname === '/disconnect') {
+    try { sock?.end(undefined); } catch { /* ignore */ }
+    try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+    await clearPairingState();
+    sock = await openSocket();
+    return send(res, 200, { ok: true });
+  }
+  return send(res, 404, { error: 'not-found' });
+});
+
+(async () => {
+  await loadAuthFromBlob();
+  await loadPairingState();
+  sock = await openSocket();
+  // Keepalive: se o socket morrer sem reconectar, recria.
+  setInterval(() => { if (!socketOpen) void recreateSocket(); }, 60_000);
+  server.listen(PORT, () => console.log(`[wa-service] ouvindo na porta ${PORT}`));
+})().catch((e) => { console.error('[wa-service] falha ao iniciar:', e); process.exit(1); });
+
+void initAuthCreds;

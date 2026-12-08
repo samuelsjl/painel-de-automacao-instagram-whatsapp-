@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import { sendVideosToGroups } from '@/lib/whatsapp';
+import { sendVideosToGroups } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
 
