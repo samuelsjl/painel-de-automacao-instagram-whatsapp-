@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import { pairingErrorMessage, requestPairingCode } from '@/lib/whatsapp';
+import { pairingErrorMessage, pairingIdentityMatches, requestPairingCode } from '@/lib/whatsapp';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -54,7 +54,13 @@ export async function POST(req: Request) {
     existingExpiresAt &&
     !Number.isNaN(existingExpiresMs) &&
     existingExpiresMs - Date.now() > 15_000 &&
-    db.settings.whatsappStatus === 'aguardando_pareamento'
+    db.settings.whatsappStatus === 'aguardando_pareamento' &&
+    // CORREÇÃO (2026-12-07): só devolve o código guardado se a
+    // identidade por trás dele ainda existir. Se a sessão foi limpa
+    // (por exemplo, por um "Verificar conexão" que detectou logout),
+    // o código guardado estaria morto e o WhatsApp daria erro ao
+    // digitar — nesse caso cai para gerar um código novo abaixo.
+    (await pairingIdentityMatches(existingCode))
   ) {
     await saveDb(db);
     return NextResponse.json({
@@ -134,6 +140,9 @@ export async function POST(req: Request) {
     }
     if (e instanceof Error && e.message === 'ALREADY_REGISTERED') {
       return NextResponse.json({ error: pairingErrorMessage(e) }, { status: 409 });
+    }
+    if (e instanceof Error && e.message === 'RATE_LIMITED') {
+      return NextResponse.json({ error: pairingErrorMessage(e) }, { status: 429 });
     }
     const db3 = await loadDb();
     logActivity(db3, 'whatsapp', `Falha ao gerar o código de pareamento: ${pairingErrorMessage(e)}`);

@@ -512,6 +512,9 @@ export default function Page() {
                     <p style={{ textAlign: 'center', fontWeight: 800 }}>
                       Válido por {Math.floor(pairRemaining / 60)}:{String(pairRemaining % 60).padStart(2, '0')} — digite agora no WhatsApp do celular.
                     </p>
+                    <p className="muted" style={{ textAlign: 'center' }}>
+                      Código gerado para o número {phone} — confira se é o número da conta do WhatsApp no celular. Se o WhatsApp disser que o número está errado, o código foi gerado para outra conta.
+                    </p>
                     <p className="muted" style={{ textAlign: 'center' }}>Depois de digitar, toque em “Verificar conexão” abaixo para confirmar.</p>
                   </>
                 )}

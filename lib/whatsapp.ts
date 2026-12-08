@@ -352,9 +352,38 @@ async function requestCodeOnce(sock: SocketHandle, fullPhone: string): Promise<s
     if (e instanceof PairingError) throw e;
     // Loga o erro real no log da Vercel para diagnosticar a próxima
     // falha — sem isso só veríamos "CONNECTION_FAILED".
-    console.error('[whatsapp] requestPairingCode falhou:', e instanceof Error ? e.message : String(e));
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error('[whatsapp] requestPairingCode falhou:', msg);
+    // Bloqueio por tentativas demais: o WhatsApp limita pedidos de
+    // código por número. Antes caía no genérico CONNECTION_FAILED e o
+    // Samuel não sabia que era só esperar alguns minutos.
+    if (/too many|rate limit|429/i.test(msg)) throw new PairingError('RATE_LIMITED');
     throw new PairingError('CONNECTION_FAILED');
   });
+}
+
+// Diz se ainda existe uma identidade de pareamento válida para o
+// código guardado no banco: credenciais registradas OU com um código
+// pendente igual ao guardado. Sem identidade, um código devolvido
+// pelo caminho idempotente da rota de pareamento estaria morto — a
+// tela mostraria um código "válido" que o WhatsApp recusaria ao
+// digitar, porque a identidade por trás dele foi descartada (por
+// exemplo, por um "Verificar conexão" que detectou logout e limpou
+// a sessão). Nesse caso a rota deve gerar um código novo, não
+// devolver o guardado.
+export async function pairingIdentityMatches(code: string): Promise<boolean> {
+  try {
+    await loadAuthFromBlob();
+    const { state } = await useMultiFileAuthState(AUTH_DIR);
+    if (state.creds.registered) return true;
+    const pending = String((state.creds as { pairingCode?: unknown }).pairingCode ?? '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .toUpperCase();
+    const wanted = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    return Boolean(pending && wanted && pending === wanted);
+  } catch {
+    return false;
+  }
 }
 
 // O pareamento se confirma por `creds.update` (o servidor marca as
@@ -402,6 +431,17 @@ function makeWatcher(sock: SocketHandle, persist: () => Promise<void>) {
       };
       const onConn = (u: { connection?: string }) => {
         if (u.connection === 'open') void finish();
+        // CORREÇÃO (2026-12-07): registrar quando o socket cai durante
+        // a espera. No caso do código MC33-ZTAH (22:11), o observador
+        // encerrou sem confirmação e não havia nenhum registro de
+        // queda do socket — sem isso é impossível saber se o WhatsApp
+        // rejeitou o código ou se a sessão morreu antes de ele digitar.
+        if (u.connection === 'close') {
+          console.log(
+            '[whatsapp] observador: socket fechou durante a espera, disconnect=',
+            lastDisconnectCode(sock),
+          );
+        }
       };
       sock.ev.on('creds.update', onCreds);
       sock.ev.on('connection.update', onConn);
@@ -745,6 +785,8 @@ export function pairingErrorMessage(e: unknown): string {
         return 'WhatsApp já pareado neste aparelho, mas a conexão não abriu agora. Toque em "Verificar conexão".';
       case 'TIMEOUT':
         return 'O WhatsApp demorou demais para responder. Tente gerar o código de novo.';
+      case 'RATE_LIMITED':
+        return 'O WhatsApp bloqueou novas tentativas por enquanto (muitas tentativas seguidas). Aguarde alguns minutos e gere um código novo.';
       case 'CONNECTION_FAILED':
         return 'Não consegui falar com o WhatsApp agora. Confira a internet e tente gerar o código de novo.';
       default:

@@ -29,6 +29,14 @@ export async function POST() {
     if (loggedOut) {
       await clearWhatsAppAuth();
       db.settings.whatsappStatus = 'desconectado';
+      // CORREÇÃO (2026-12-07): ao limpar a identidade, apagar também o
+      // código guardado. Antes, o código continuava no banco e a tela
+      // voltava a mostrá-lo como válido — mas a identidade por trás
+      // dele já não existia, então digitar aquele código no celular
+      // dava erro no WhatsApp ("não foi possível conectar").
+      db.settings.whatsappPhoneCode = null;
+      db.settings.whatsappPhoneCodeAt = null;
+      db.settings.whatsappPhoneCodeExpiresAt = null;
       logActivity(db, 'whatsapp', 'Sessão do WhatsApp caiu (logout). Gere um código novo para parear de novo.');
       await saveDb(db);
       return NextResponse.json({
