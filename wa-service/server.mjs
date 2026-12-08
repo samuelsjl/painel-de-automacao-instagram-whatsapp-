@@ -37,6 +37,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import makeWASocket, {
   DisconnectReason,
+  fetchLatestBaileysVersion,
   initAuthCreds,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
@@ -115,6 +116,12 @@ let lastDisconnectCode = null;
 // Usar `socketOpen` como "socket vivo" fazia o keepalive recriar o
 // socket a cada 60 s enquanto não pareado — e recriar o socket pode
 // invalidar o código de pareamento no lado do WhatsApp (caso 7G6E-TPQM).
+let socketGeneration = 0; // incrementado a cada openSocket; handlers de
+// geração antiga são ignorados, para o socket velho não reescrever
+// creds.json por cima do diretório recém-limpo (corrida na troca de identidade).
+let loggedOutCleaned = false; // true depois de um 401: AUTH_DIR limpo e
+// socket NÃO recriado — só o próximo pedido de pareamento abre um novo.
+let baileysVersion; // versão buscada no boot (fetchLatestBaileysVersion); undefined = padrão do pacote.
 let lastConnectionState = null; // 'connecting' | 'open' | 'close' | null
 let lastConnectionUpdateAt = 0;
 let socketCreatedAt = 0;
@@ -136,6 +143,9 @@ function wsAlive() {
 // socket derruba a sessão que gerou o código.
 async function maybeRecreateSocket(reason) {
   if (recreating) return;
+  // Depois de um 401 as credenciais estão mortas e o AUTH_DIR foi limpo:
+  // não recria o socket — só o próximo pedido de pareamento abre um novo.
+  if (loggedOutCleaned) return;
   if (pendingCodeValid()) {
     console.log(`[wa-service] keepalive: código pendente válido — socket mantido (${reason})`);
     return;
@@ -147,7 +157,40 @@ async function maybeRecreateSocket(reason) {
   try { await recreateSocket(); } finally { recreating = false; }
 }
 
+async function loadBaileysVersion() {
+  try {
+    const { version, isLatest } = await fetchLatestBaileysVersion();
+    baileysVersion = version;
+    console.log(`[wa-service] versão do Baileys: ${version.join('.')} (mais recente: ${isLatest})`);
+  } catch (e) {
+    console.log('[wa-service] não foi possível buscar a versão mais recente do Baileys, usando a padrão do pacote:', e?.message ?? e);
+  }
+}
+
+// Fecha o socket antigo de verdade antes de trocar de identidade:
+// remove os listeners, aguarda o `end()` e só então devolve o controle.
+// Sem o `await`, os listeners do socket antigo continuavam ativos
+// enquanto o `rm` do AUTH_DIR e o `openSocket()` da identidade nova
+// rodavam, e o `creds.update` do socket velho podia reescrever o
+// creds.json antigo por cima do diretório recém-limpo.
+async function closeSocket() {
+  const old = sock;
+  sock = null;
+  if (!old) return;
+  try { old.ev.removeAllListeners(); } catch { /* ignore */ }
+  try { await old.end(undefined); } catch { /* ignore */ }
+}
+
 async function openSocket() {
+  // Defeito 1 (flag 401 travada): `lastDisconnectCode` só era zerado no
+  // evento `open`, que nunca acontece sem pareamento. Depois do primeiro
+  // 401, `/status` mostrava `loggedOut=true` para sempre e
+  // `waitForRegistered`/`waitForOpen` retornavam false imediatamente.
+  // Zera aqui: todo socket novo começa sem disconnect anterior.
+  lastDisconnectCode = null;
+  socketOpen = false;
+  loggedOutCleaned = false;
+  const gen = ++socketGeneration;
   await fs.mkdir(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   saveCredsFn = saveCreds;
@@ -160,13 +203,16 @@ async function openSocket() {
     printQRInTerminal: false,
     browser: ['Painel Samuel', 'Chrome', '1.0'],
     syncFullHistory: false,
+    ...(baileysVersion ? { version: baileysVersion } : {}),
   });
   s.ev.on('creds.update', async () => {
+    if (gen !== socketGeneration) return; // socket antigo, ignorado
     try { await saveCreds(); } catch { /* ignore */ }
     void saveAuthToBlob();
     if (s.authState?.creds?.registered) void clearPairingState();
   });
   s.ev.on('connection.update', (u) => {
+    if (gen !== socketGeneration) return; // socket antigo, ignorado
     const prevState = lastConnectionState;
     lastConnectionState = u.connection ?? lastConnectionState;
     lastConnectionUpdateAt = Date.now();
@@ -182,7 +228,23 @@ async function openSocket() {
       lastDisconnectCode = code ?? null;
       console.log('[wa-service] socket fechou, disconnect=', code);
       if (code === DisconnectReason.loggedOut) {
-        console.log('[wa-service] logout detectado — identidade será limpa na próxima verificação');
+        // 401 do servidor do WhatsApp: as credenciais desta identidade
+        // estão mortas. Limpa o AUTH_DIR imediatamente e NÃO recria o
+        // socket com as mesmas credenciais — só o próximo pedido de
+        // pareamento abre um socket novo, com identidade fresca.
+        console.log('[wa-service] logout detectado (401) — limpando credenciais, sem recriar o socket');
+        const old = sock;
+        sock = null;
+        loggedOutCleaned = true;
+        try { old?.ev?.removeAllListeners?.(); } catch { /* ignore */ }
+        void (async () => {
+          try { await old?.end?.(undefined); } catch { /* ignore */ }
+          await sleep(100); // deixa um saveCreds já em curso terminar antes do rm
+          try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+          await clearPairingState();
+          console.log('[wa-service] credenciais 401 limpas — aguardando próximo pedido de pareamento');
+        })();
+        return;
       }
       // Baileys reconecta sozinho; só recria manualmente se o websocket
       // continuar morto depois de 30 s — e nunca com código pendente válido.
@@ -193,7 +255,7 @@ async function openSocket() {
 }
 async function recreateSocket() {
   lastRecreateAt = Date.now();
-  try { sock?.end(undefined); } catch { /* ignore */ }
+  await closeSocket();
   try { sock = await openSocket(); } catch (e) { console.error('[wa-service] falha ao recriar socket:', e?.message ?? e); }
 }
 function waitForSocketOpen(timeoutMs) {
@@ -274,11 +336,17 @@ const server = http.createServer(async (req, res) => {
       return send(res, open ? 409 : 409, { error: open ? 'ALREADY_CONNECTED' : 'ALREADY_REGISTERED' });
     }
     // Identidade não registrada com código pendente expirado: descarta e recomeça limpo.
+    // Fecha o socket antigo com `await` e remove os listeners ANTES do `rm`,
+    // senão o `creds.update` do socket velho reescreve o creds.json antigo
+    // por cima do diretório recém-limpo.
     if (!sock?.authState?.creds?.registered && sock?.authState?.creds?.pairingCode) {
-      try { sock.end(undefined); } catch { /* ignore */ }
+      await closeSocket();
       try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
       sock = await openSocket();
     }
+    // Depois de um 401 o socket foi limpo e não recriado: abre um novo
+    // aqui, com identidade fresca, para este pedido de pareamento.
+    if (!sock) sock = await openSocket();
     const opened = await waitForSocketOpen(10_000);
     if (!opened) return send(res, 502, { error: 'TIMEOUT' });
     try {
@@ -304,13 +372,18 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && url.pathname === '/verify') {
     const body = await readBody(req);
     const timeoutMs = Math.min(Number(body.timeoutMs) || 20_000, 55_000);
+    // Sem socket (limpo após um 401): não há o que esperar — e não recria
+    // aqui; só o próximo pedido de pareamento abre um socket novo.
+    if (!sock) return send(res, 200, { connected: false, registered: false, loggedOut: loggedOutCleaned });
     const registered = await waitForRegistered(timeoutMs);
     if (!registered) {
       const loggedOut = lastDisconnectCode === DisconnectReason.loggedOut;
       if (loggedOut) {
+        await closeSocket();
         try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
         await clearPairingState();
-        sock = await openSocket();
+        loggedOutCleaned = true;
+        // Não abre socket novo aqui: o próximo pedido de pareamento o fará.
       }
       return send(res, 200, { connected: false, registered: false, loggedOut });
     }
@@ -380,7 +453,7 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { connected: true, groups, contacts });
   }
   if (req.method === 'POST' && url.pathname === '/disconnect') {
-    try { sock?.end(undefined); } catch { /* ignore */ }
+    await closeSocket();
     try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
     await clearPairingState();
     sock = await openSocket();
@@ -392,6 +465,9 @@ const server = http.createServer(async (req, res) => {
 (async () => {
   await loadAuthFromBlob();
   await loadPairingState();
+  // Busca a versão atual do protocolo no boot (a 7.1.1 já é a 7.x mais
+  // recente); se a busca falhar, usa a versão padrão do pacote.
+  await loadBaileysVersion();
   sock = await openSocket();
   // Keepalive: só recria o socket se o websocket estiver realmente morto.
   // Antes era `if (!socketOpen) recreateSocket()` — mas `socketOpen` só
