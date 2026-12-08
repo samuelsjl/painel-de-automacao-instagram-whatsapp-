@@ -44,7 +44,7 @@ import makeWASocket, {
 import pino from 'pino';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT || 3001);
+const PORT = Number(process.env.PORT || 8080);
 const AUTH_DIR = process.env.WA_AUTH_DIR || path.join(__dirname, 'wa-auth');
 const STATE_FILE = path.join(AUTH_DIR, 'pairing-state.json');
 const CODE_TTL_MS = 60_000;
