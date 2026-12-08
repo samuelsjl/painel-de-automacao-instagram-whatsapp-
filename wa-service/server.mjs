@@ -227,7 +227,11 @@ async function openSocket() {
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
     logger,
     printQRInTerminal: false,
-    browser: ['Painel Samuel', 'Chrome', '1.0'],
+    // Identidade de navegador: 'Painel Samuel' é um nome desconhecido que
+    // o servidor pode sinalizar — o socket morria com 401 instantâneo
+    // antes mesmo de emitir QR. Usa a identidade padrão de desktop do
+    // WhatsApp Web oficial, como o Baileys faz por padrão.
+    browser: ['Windows', 'Chrome', '121.0.0.0'],
     syncFullHistory: false,
     ...(baileysVersion ? { version: baileysVersion } : {}),
   });
