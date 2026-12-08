@@ -109,11 +109,51 @@ let sock = null;
 let saveCredsFn = null;
 let socketOpen = false;
 let lastDisconnectCode = null;
+// Estado real do websocket — diferente de `socketOpen`, que só vira true
+// no evento `connection.update: 'open'`, que NUNCA acontece num socket
+// não pareado (ele fica em `connecting` até o pareamento completar).
+// Usar `socketOpen` como "socket vivo" fazia o keepalive recriar o
+// socket a cada 60 s enquanto não pareado — e recriar o socket pode
+// invalidar o código de pareamento no lado do WhatsApp (caso 7G6E-TPQM).
+let lastConnectionState = null; // 'connecting' | 'open' | 'close' | null
+let lastConnectionUpdateAt = 0;
+let socketCreatedAt = 0;
+let lastRecreateAt = 0;
+let recreating = false;
+
+function pendingCodeValid() {
+  return !!(pairingState.code && pairingState.expiresAt && Date.parse(pairingState.expiresAt) > Date.now());
+}
+function wsAlive() {
+  // WebSocket aberto = vivo.
+  if (sock?.ws?.isOpen) return true;
+  // Em conexão (connecting) recente = vivo, ainda tentando — não está morto.
+  if (lastConnectionState === 'connecting' && Date.now() - lastConnectionUpdateAt < 120_000) return true;
+  return false;
+}
+// Só recria o socket se o websocket estiver realmente morto — e NUNCA
+// enquanto houver um código de pareamento válido, porque recriar o
+// socket derruba a sessão que gerou o código.
+async function maybeRecreateSocket(reason) {
+  if (recreating) return;
+  if (pendingCodeValid()) {
+    console.log(`[wa-service] keepalive: código pendente válido — socket mantido (${reason})`);
+    return;
+  }
+  if (wsAlive()) return;
+  if (Date.now() - lastRecreateAt < 60_000) return;
+  console.log(`[wa-service] keepalive: recriando socket (${reason})`);
+  recreating = true;
+  try { await recreateSocket(); } finally { recreating = false; }
+}
 
 async function openSocket() {
   await fs.mkdir(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   saveCredsFn = saveCreds;
+  socketCreatedAt = Date.now();
+  lastConnectionState = 'connecting';
+  lastConnectionUpdateAt = Date.now();
   const s = makeWASocket({
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
     logger,
@@ -127,6 +167,11 @@ async function openSocket() {
     if (s.authState?.creds?.registered) void clearPairingState();
   });
   s.ev.on('connection.update', (u) => {
+    const prevState = lastConnectionState;
+    lastConnectionState = u.connection ?? lastConnectionState;
+    lastConnectionUpdateAt = Date.now();
+    const code = u.lastDisconnect?.error?.output?.statusCode;
+    console.log(`[wa-service] connection.update: ${prevState ?? '-'} -> ${u.connection ?? '(sem estado)'}${code ? ` disconnect=${code}` : ''}${u.qr ? ' qr=sim' : ''}`);
     if (u.connection === 'open') {
       socketOpen = true;
       lastDisconnectCode = null;
@@ -134,19 +179,20 @@ async function openSocket() {
     }
     if (u.connection === 'close') {
       socketOpen = false;
-      const code = u.lastDisconnect?.error?.output?.statusCode;
       lastDisconnectCode = code ?? null;
       console.log('[wa-service] socket fechou, disconnect=', code);
       if (code === DisconnectReason.loggedOut) {
         console.log('[wa-service] logout detectado — identidade será limpa na próxima verificação');
       }
-      // Baileys reconecta sozinho; se não reconectar em 30 s, recria o socket.
-      setTimeout(() => { if (!socketOpen) void recreateSocket(); }, 30_000);
+      // Baileys reconecta sozinho; só recria manualmente se o websocket
+      // continuar morto depois de 30 s — e nunca com código pendente válido.
+      setTimeout(() => { void maybeRecreateSocket('close há 30s sem reabrir'); }, 30_000);
     }
   });
   return s;
 }
 async function recreateSocket() {
+  lastRecreateAt = Date.now();
   try { sock?.end(undefined); } catch { /* ignore */ }
   try { sock = await openSocket(); } catch (e) { console.error('[wa-service] falha ao recriar socket:', e?.message ?? e); }
 }
@@ -217,8 +263,10 @@ const server = http.createServer(async (req, res) => {
     const phone = String(body.phone ?? '').replace(/\D/g, '');
     if (phone.length < 10) return send(res, 400, { error: 'Informe o número de WhatsApp com DDD.' });
     const fullPhone = phone.startsWith('55') ? phone : `55${phone}`;
+    console.log(`[wa-service] pedido de pareamento recebido, phone=${fullPhone}`);
     // Código ainda válido: devolve ele, sem descartar a identidade.
     if (pairingState.code && pairingState.expiresAt && Date.parse(pairingState.expiresAt) - Date.now() > 15_000) {
+      console.log(`[wa-service] devolvendo código pendente válido para ${fullPhone}`);
       return send(res, 200, { code: pairingState.code, expiresAt: pairingState.expiresAt, generatedInMs: 0, message: 'O código anterior ainda vale — use ele, sem gerar outro.' });
     }
     if (sock?.authState?.creds?.registered) {
@@ -244,7 +292,7 @@ const server = http.createServer(async (req, res) => {
       await savePairingState();
       try { await saveCredsFn?.(); } catch { /* ignore */ }
       await saveAuthToBlob();
-      console.log(`[wa-service] código gerado em ${Date.now() - started}ms`);
+      console.log(`[wa-service] código gerado em ${Date.now() - started}ms para ${fullPhone}, expira em ${expiresAt}`);
       return send(res, 200, { code: formatted, expiresAt, generatedInMs: Date.now() - started });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -345,8 +393,13 @@ const server = http.createServer(async (req, res) => {
   await loadAuthFromBlob();
   await loadPairingState();
   sock = await openSocket();
-  // Keepalive: se o socket morrer sem reconectar, recria.
-  setInterval(() => { if (!socketOpen) void recreateSocket(); }, 60_000);
+  // Keepalive: só recria o socket se o websocket estiver realmente morto.
+  // Antes era `if (!socketOpen) recreateSocket()` — mas `socketOpen` só
+  // vira true no `open`, que nunca acontece sem pareamento, então o
+  // socket era recriado a cada 60 s e o código de pareamento podia ser
+  // invalidado no lado do WhatsApp. `maybeRecreateSocket` acompanha o
+  // estado real do websocket e nunca recria com código pendente válido.
+  setInterval(() => { void maybeRecreateSocket('keepalive 60s'); }, 60_000);
   server.listen(PORT, () => console.log(`[wa-service] ouvindo na porta ${PORT}`));
 })().catch((e) => { console.error('[wa-service] falha ao iniciar:', e); process.exit(1); });
 
