@@ -5,12 +5,14 @@
     "@whiskeysockets/baileys": "^7.1.1",
     "next": "^14.2.35",
     "pino": "^10.4.0",
+    "qrcode": "^1.5.4",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },
-  "description": "Painel pessoal (uso exclusivo) de automa\u00e7\u00e3o Instagram \u2192 WhatsApp: monitora @ do Instagram, baixa v\u00eddeos e posta nos grupos de WhatsApp do dono.",
+  "description": "Painel pessoal (uso exclusivo) de automação Instagram → WhatsApp: monitora @ do Instagram, baixa vídeos e posta nos grupos de WhatsApp do dono.",
   "devDependencies": {
     "@types/node": "^20.14.0",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "typescript": "^5.5.0"
