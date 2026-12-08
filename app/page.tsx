@@ -125,6 +125,12 @@ export default function Page() {
   const [codeCopied, setCodeCopied] = useState(false);
   const [pairExpiresAt, setPairExpiresAt] = useState<string | null>(null);
   const [pairError, setPairError] = useState('');
+  // Estado do pareamento por QR Code: a imagem vem do wa-service
+  // (GET /qr) e gira a cada ~20-60 s, por isso o painel atualiza.
+  const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const [qrUpdatedAt, setQrUpdatedAt] = useState<string | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState('');
   const [contactSearch, setContactSearch] = useState('');
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
@@ -181,6 +187,38 @@ export default function Page() {
       setPairExpiresAt(s.whatsappPhoneCodeExpiresAt);
     }
   }, [dash?.settings.whatsappPhoneCode, dash?.settings.whatsappPhoneCodeExpiresAt]);
+
+  // Se o QR já existir no banco (ex.: gerado e a página recarregou),
+  // mostra ele.
+  useEffect(() => {
+    const s = dash?.settings;
+    if (s?.whatsappQrUrl) {
+      setQrUrl(s.whatsappQrUrl);
+      setQrUpdatedAt(s.whatsappQrAt ?? null);
+    } else if (s && s.whatsappStatus === 'conectado') {
+      setQrUrl(null);
+      setQrUpdatedAt(null);
+    }
+  }, [dash?.settings.whatsappQrUrl, dash?.settings.whatsappQrAt, dash?.settings.whatsappStatus]);
+
+  // Enquanto o QR estiver na tela e aguardando pareamento, busca um
+  // QR novo a cada 10 s (o QR do WhatsApp expira em menos de 1 min).
+  useEffect(() => {
+    if (tab !== 'conexoes' || pairMethod !== 'qr') return;
+    if (dash?.settings.whatsappStatus !== 'aguardando_pareamento') return;
+    if (!qrUrl) return;
+    const t = setInterval(async () => {
+      try {
+        const r = await api('/api/whatsapp/qr');
+        if (r.qrUrl && r.qrUrl !== qrUrl) {
+          setQrUrl(r.qrUrl);
+          setQrUpdatedAt(r.updatedAt ?? null);
+        }
+        if (r.status === 'conectado') await load();
+      } catch { /* 404 = sem QR novo ainda; tenta de novo no próximo ciclo */ }
+    }, 10_000);
+    return () => clearInterval(t);
+  }, [tab, pairMethod, dash?.settings.whatsappStatus, qrUrl, load]);
 
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     setErr(''); setMsg('');
@@ -271,6 +309,46 @@ export default function Page() {
       clearTimeout(progressTimer);
       setPairProgress('');
       setPairGenerating(false);
+    }
+  };
+
+  const generateQr = async () => {
+    setQrLoading(true);
+    setQrError('');
+    setErr('');
+    setMsg('');
+    try {
+      const ctrl = new AbortController();
+      const abortTimer = setTimeout(() => ctrl.abort(), 55_000);
+      let r: { status?: string; qrUrl?: string; updatedAt?: string; message?: string };
+      try {
+        const res = await fetch('/api/whatsapp/pairing', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ method: 'qr' }),
+          signal: ctrl.signal,
+        });
+        r = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error((r as { error?: string }).error || 'Erro na operação.');
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      if (r.status === 'conectado') {
+        setMsg('WhatsApp já está pareado.');
+      } else if (r.qrUrl) {
+        setQrUrl(r.qrUrl);
+        setQrUpdatedAt(r.updatedAt ?? null);
+        setMsg(r.message || 'QR Code gerado — escaneie com o WhatsApp do celular.');
+      } else {
+        setMsg(r.message || 'Pareamento por QR iniciado.');
+      }
+      await load();
+    } catch (e) {
+      setQrError(e instanceof Error && e.name === 'AbortError'
+        ? 'Demorou demais para gerar o QR. Toque em "Gerar QR Code" de novo.'
+        : (e instanceof Error ? e.message : 'Não consegui gerar o QR. Tente de novo.'));
+    } finally {
+      setQrLoading(false);
     }
   };
 
@@ -531,10 +609,24 @@ export default function Page() {
             ) : (
               <>
                 <p>Escaneie o QR Code com o WhatsApp do celular em <i>Aparelhos conectados → Conectar um aparelho</i>.</p>
+                <p className="muted">O QR Code expira em menos de 1 minuto e gira sozinho — a imagem abaixo atualiza enquanto você aguarda. Se o WhatsApp Business recusou o código, o QR usa outro caminho de vinculação e pode funcionar.</p>
                 <div className="row">
-                  <button className="btn" onClick={() => run(() => api('/api/whatsapp/pairing', 'POST', { method: 'qr' }), 'Pareamento por QR iniciado.')}>Gerar QR Code</button>
+                  <button className="btn" onClick={generateQr} disabled={qrLoading}>{qrLoading ? 'Gerando…' : 'Gerar QR Code'}</button>
                 </div>
-                {s?.whatsappQrUrl && <p>QR Code disponível (gerado em {s.whatsappQrAt ? new Date(s.whatsappQrAt).toLocaleString('pt-BR') : ''}).</p>}
+                {qrLoading && <p className="muted">Gerando o QR Code… Não feche o painel.</p>}
+                {qrError && (
+                  <div>
+                    <p style={{ color: '#ffb4b4' }}>{qrError}</p>
+                    <button className="btn" onClick={generateQr}>Tentar de novo</button>
+                  </div>
+                )}
+                {qrUrl && (
+                  <div style={{ textAlign: 'center', marginTop: 12 }}>
+                    <img src={qrUrl} alt="QR Code do WhatsApp" style={{ width: 280, maxWidth: '100%', background: '#fff', padding: 12, borderRadius: 16 }} />
+                    <p className="muted">QR gerado em {qrUpdatedAt ? new Date(qrUpdatedAt).toLocaleTimeString('pt-BR') : ''} — atualizando sozinho. Depois de escanear, toque em “Verificar conexão” abaixo.</p>
+                  </div>
+                )}
+                {!qrUrl && !qrLoading && !qrError && <p className="muted">Clique em “Gerar QR Code” — a imagem aparece aqui mesmo, nesta tela, em alguns segundos.</p>}
               </>
             )}
             <div className="row">
