@@ -118,7 +118,7 @@ export default function Page() {
   const [group, setGroup] = useState('');
   const [igUser, setIgUser] = useState('');
   const [phone, setPhone] = useState('88994093255');
-  const [pairMethod, setPairMethod] = useState<'phone' | 'qr'>('phone');
+  const [pairMethod, setPairMethod] = useState<'phone' | 'qr' | 'evo'>('phone');
   // Estado do pareamento por código: nunca fica travado em "Gerando…".
   const [pairGenerating, setPairGenerating] = useState(false);
   const [pairCode, setPairCode] = useState<string | null>(null);
@@ -131,6 +131,15 @@ export default function Page() {
   const [qrUpdatedAt, setQrUpdatedAt] = useState<string | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrError, setQrError] = useState('');
+  // Estado do pareamento por QR Code da Evolution: o QR vem da API
+  // da Evolution (GET /instance/connect/samuel) e aparece aqui
+  // mesmo, sem abrir o Manager separado. A Evolution é o segundo
+  // caminho de conexão; o wa-service continua como fallback.
+  const [evoQrUrl, setEvoQrUrl] = useState<string | null>(null);
+  const [evoQrUpdatedAt, setEvoQrUpdatedAt] = useState<string | null>(null);
+  const [evoQrLoading, setEvoQrLoading] = useState(false);
+  const [evoQrError, setEvoQrError] = useState('');
+  const [evoStatus, setEvoStatus] = useState<{ configured: boolean; instance: string; instanceExists: boolean | null; state: string; connected: boolean } | null>(null);
   const [contactSearch, setContactSearch] = useState('');
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
@@ -219,6 +228,38 @@ export default function Page() {
     }, 10_000);
     return () => clearInterval(t);
   }, [tab, pairMethod, dash?.settings.whatsappStatus, qrUrl, load]);
+
+  // Estado da instância da Evolution quando a opção dela é aberta.
+  useEffect(() => {
+    if (tab !== 'conexoes' || pairMethod !== 'evo') return;
+    void (async () => {
+      try {
+        const r = await api('/api/evolution/status');
+        setEvoStatus(r);
+        if (r.connected) await load();
+      } catch { setEvoStatus(null); }
+    })();
+  }, [tab, pairMethod, load]);
+
+  // Enquanto o QR da Evolution estiver na tela e aguardando
+  // pareamento, busca um QR novo a cada 10 s (o QR expira em
+  // menos de 1 minuto).
+  useEffect(() => {
+    if (tab !== 'conexoes' || pairMethod !== 'evo') return;
+    if (dash?.settings.whatsappStatus === 'conectado') return;
+    if (!evoQrUrl) return;
+    const t = setInterval(async () => {
+      try {
+        const r = await api('/api/evolution/qr');
+        if (r.status === 'conectado') { setEvoStatus((s) => (s ? { ...s, connected: true, state: 'open' } : s)); await load(); return; }
+        if (r.qrUrl && r.qrUrl !== evoQrUrl) {
+          setEvoQrUrl(r.qrUrl);
+          setEvoQrUpdatedAt(r.updatedAt ?? null);
+        }
+      } catch { /* 404 = sem QR novo ainda; tenta de novo no próximo ciclo */ }
+    }, 10_000);
+    return () => clearInterval(t);
+  }, [tab, pairMethod, dash?.settings.whatsappStatus, evoQrUrl, load]);
 
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     setErr(''); setMsg('');
@@ -349,6 +390,58 @@ export default function Page() {
         : (e instanceof Error ? e.message : 'Não consegui gerar o QR. Tente de novo.'));
     } finally {
       setQrLoading(false);
+    }
+  };
+
+  // QR Code da Evolution dentro do painel: a imagem vem da API da
+  // Evolution (a instância é criada sozinha se ainda não existir).
+  const generateEvoQr = async () => {
+    setEvoQrLoading(true);
+    setEvoQrError('');
+    setErr('');
+    setMsg('');
+    try {
+      const ctrl = new AbortController();
+      const abortTimer = setTimeout(() => ctrl.abort(), 55_000);
+      let r: { status?: string; qrUrl?: string; updatedAt?: string; message?: string; connected?: boolean };
+      try {
+        const res = await fetch('/api/evolution/qr', { signal: ctrl.signal });
+        r = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error((r as { error?: string }).error || 'Erro na operação.');
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      if (r.status === 'conectado' || r.connected) {
+        setMsg('WhatsApp já está pareado pela Evolution.');
+        setEvoStatus((s) => (s ? { ...s, connected: true, state: 'open' } : s));
+      } else if (r.qrUrl) {
+        setEvoQrUrl(r.qrUrl);
+        setEvoQrUpdatedAt(r.updatedAt ?? null);
+        setMsg(r.message || 'QR Code da Evolution gerado — escaneie com o WhatsApp do celular.');
+      } else {
+        setMsg(r.message || 'Pareamento por QR (Evolution) iniciado.');
+      }
+      await load();
+    } catch (e) {
+      setEvoQrError(e instanceof Error && e.name === 'AbortError'
+        ? 'Demorou demais para gerar o QR. Toque em "Gerar QR Code" de novo.'
+        : (e instanceof Error ? e.message : 'Não consegui gerar o QR da Evolution. Tente de novo.'));
+    } finally {
+      setEvoQrLoading(false);
+    }
+  };
+
+  const createEvoInstance = async () => {
+    setEvoQrLoading(true);
+    setEvoQrError('');
+    try {
+      const r = await api('/api/evolution/instance', 'POST');
+      setMsg(r.message || 'Instância criada.');
+      setEvoStatus((s) => (s ? { ...s, instanceExists: true } : s));
+    } catch (e) {
+      setEvoQrError(e instanceof Error ? e.message : 'Não consegui criar a instância. Tente de novo.');
+    } finally {
+      setEvoQrLoading(false);
     }
   };
 
@@ -565,6 +658,7 @@ export default function Page() {
             <div className="row">
               <button className={pairMethod === 'phone' ? 'btn' : 'btn ghost'} onClick={() => setPairMethod('phone')}>Por código · só celular</button>
               <button className={pairMethod === 'qr' ? 'btn' : 'btn ghost'} onClick={() => setPairMethod('qr')}>Por QR Code</button>
+              <button className={pairMethod === 'evo' ? 'btn' : 'btn ghost'} onClick={() => setPairMethod('evo')}>Por QR Code (Evolution)</button>
             </div>
             {pairMethod === 'phone' ? (
               <>
@@ -606,7 +700,7 @@ export default function Page() {
                   <p className="muted">Clique em “Gerar código” — o código aparece aqui mesmo, nesta tela, em alguns segundos.</p>
                 )}
               </>
-            ) : (
+            ) : pairMethod === 'qr' ? (
               <>
                 <p>Escaneie o QR Code com o WhatsApp do celular em <i>Aparelhos conectados → Conectar um aparelho</i>.</p>
                 <p className="muted">O QR Code expira em menos de 1 minuto e gira sozinho — a imagem abaixo atualiza enquanto você aguarda. Se o WhatsApp Business recusou o código, o QR usa outro caminho de vinculação e pode funcionar.</p>
@@ -627,6 +721,44 @@ export default function Page() {
                   </div>
                 )}
                 {!qrUrl && !qrLoading && !qrError && <p className="muted">Clique em “Gerar QR Code” — a imagem aparece aqui mesmo, nesta tela, em alguns segundos.</p>}
+              </>
+            ) : (
+              <>
+                <p>Escaneie o QR Code da <b>Evolution</b> com o WhatsApp do celular em <i>Aparelhos conectados → Conectar um aparelho</i> — sem abrir o Manager separado, o QR aparece aqui mesmo.</p>
+                <p className="muted">
+                  {evoStatus?.connected
+                    ? 'WhatsApp conectado pela Evolution.'
+                    : evoStatus && !evoStatus.configured
+                      ? 'A Evolution ainda não está configurada no painel (faltam EVOLUTION_API_URL e EVOLUTION_API_KEY na Vercel). Enquanto isso, use o pareamento por código ou por QR Code do wa-service.'
+                      : evoStatus && evoStatus.instanceExists === false
+                        ? 'A instância "samuel" ainda não foi criada na Evolution.'
+                        : 'O QR Code expira em menos de 1 minuto e gira sozinho — a imagem abaixo atualiza enquanto você aguarda.'}
+                </p>
+                {evoStatus && !evoStatus.configured && (
+                  <p className="muted">Para ligar a Evolution, configure na Vercel: EVOLUTION_API_URL, EVOLUTION_API_KEY e EVOLUTION_INSTANCE.</p>
+                )}
+                {evoStatus && evoStatus.configured && evoStatus.instanceExists === false && (
+                  <div className="row">
+                    <button className="btn" onClick={createEvoInstance} disabled={evoQrLoading}>{evoQrLoading ? 'Criando…' : 'Criar instância "samuel"'}</button>
+                  </div>
+                )}
+                <div className="row">
+                  <button className="btn" onClick={generateEvoQr} disabled={evoQrLoading || (evoStatus != null && !evoStatus.configured)}>{evoQrLoading ? 'Gerando…' : 'Gerar QR Code (Evolution)'}</button>
+                </div>
+                {evoQrLoading && <p className="muted">Gerando o QR Code da Evolution… Não feche o painel.</p>}
+                {evoQrError && (
+                  <div>
+                    <p style={{ color: '#ffb4b4' }}>{evoQrError}</p>
+                    <button className="btn" onClick={generateEvoQr}>Tentar de novo</button>
+                  </div>
+                )}
+                {evoQrUrl && (
+                  <div style={{ textAlign: 'center', marginTop: 12 }}>
+                    <img src={evoQrUrl} alt="QR Code da Evolution" style={{ width: 280, maxWidth: '100%', background: '#fff', padding: 12, borderRadius: 16 }} />
+                    <p className="muted">QR gerado em {evoQrUpdatedAt ? new Date(evoQrUpdatedAt).toLocaleTimeString('pt-BR') : ''} — atualizando sozinho. Depois de escanear, toque em “Verificar conexão” abaixo.</p>
+                  </div>
+                )}
+                {!evoQrUrl && !evoQrLoading && !evoQrError && <p className="muted">Clique em “Gerar QR Code (Evolution)” — a imagem aparece aqui mesmo, nesta tela, em alguns segundos.</p>}
               </>
             )}
             <div className="row">
