@@ -31,6 +31,11 @@
 //   POST /warm            { ready, ms }
 //   POST /disconnect      { ok } — limpa a identidade (logout)
 //   GET  /status          { connected, registered, pendingCode, phoneCodeExpiresAt }
+//   GET  /qr?waitMs=25000 { qr, updatedAt } | 404 NO_QR_YET | 409 ALREADY_REGISTERED | 409 PAIRING_CODE_PENDING
+//     — o QR mais recente emitido pelo Baileys (connection.update).
+//     O painel converte a string em imagem e mostra para escanear.
+//     O QR gira a cada ~20-60 s; o painel busca de novo enquanto
+//     estiver aguardando pareamento.
 import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -74,6 +79,25 @@ async function savePairingState() {
 async function clearPairingState() {
   pairingState = { code: null, expiresAt: null, phone: null };
   await savePairingState();
+}
+
+// --- QR mais recente emitido pelo Baileys ---
+// makeWASocket emite `connection.update` com `u.qr` (a string do QR)
+// quando o socket não está pareado; o QR gira a cada rotação. O
+// painel busca esse QR em GET /qr e mostra a imagem para escanear.
+// Limpa quando a conexão abrir/registrar ou quando as credenciais
+// forem descartadas (401), para nunca exibir um QR morto.
+// TTL do QR no Baileys: o primeiro vale 60 s, os seguintes 20 s —
+// por isso cada emissão guarda seu próprio ttlMs, e qrFresh() só
+// aceita um QR dentro da validade (com 1 s de margem).
+let latestQr = { qr: null, updatedAt: null, ttlMs: 0 };
+let qrEmissions = 0; // emissões de QR do socket atual
+function clearQr() {
+  latestQr = { qr: null, updatedAt: null, ttlMs: 0 };
+}
+function qrFresh() {
+  if (!latestQr.qr || !latestQr.updatedAt || !latestQr.ttlMs) return false;
+  return Date.now() - Date.parse(latestQr.updatedAt) < latestQr.ttlMs - 1000;
 }
 
 // --- espelho das credenciais no Vercel Blob (best-effort) ---
@@ -190,6 +214,8 @@ async function openSocket() {
   lastDisconnectCode = null;
   socketOpen = false;
   loggedOutCleaned = false;
+  qrEmissions = 0;
+  clearQr();
   const gen = ++socketGeneration;
   await fs.mkdir(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
@@ -209,7 +235,7 @@ async function openSocket() {
     if (gen !== socketGeneration) return; // socket antigo, ignorado
     try { await saveCreds(); } catch { /* ignore */ }
     void saveAuthToBlob();
-    if (s.authState?.creds?.registered) void clearPairingState();
+    if (s.authState?.creds?.registered) { void clearPairingState(); clearQr(); }
   });
   s.ev.on('connection.update', (u) => {
     if (gen !== socketGeneration) return; // socket antigo, ignorado
@@ -218,9 +244,18 @@ async function openSocket() {
     lastConnectionUpdateAt = Date.now();
     const code = u.lastDisconnect?.error?.output?.statusCode;
     console.log(`[wa-service] connection.update: ${prevState ?? '-'} -> ${u.connection ?? '(sem estado)'}${code ? ` disconnect=${code}` : ''}${u.qr ? ' qr=sim' : ''}`);
+    // QR de pareamento: o Baileys emite um novo a cada rotação.
+    // Guarda o mais recente para GET /qr expor, com o TTL da
+    // emissão (60 s o primeiro, 20 s os seguintes).
+    if (u.qr) {
+      qrEmissions += 1;
+      latestQr = { qr: u.qr, updatedAt: new Date().toISOString(), ttlMs: qrEmissions === 1 ? 60_000 : 20_000 };
+      console.log('[wa-service] QR de pareamento recebido');
+    }
     if (u.connection === 'open') {
       socketOpen = true;
       lastDisconnectCode = null;
+      clearQr(); // pareado: o QR não serve mais
       console.log('[wa-service] socket aberto');
     }
     if (u.connection === 'close') {
@@ -242,6 +277,7 @@ async function openSocket() {
           await sleep(100); // deixa um saveCreds já em curso terminar antes do rm
           try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
           await clearPairingState();
+          clearQr();
           console.log('[wa-service] credenciais 401 limpas — aguardando próximo pedido de pareamento');
         })();
         return;
@@ -314,6 +350,31 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname === '/status') {
     return send(res, 200, { connected: socketOpen && (sock?.authState?.creds?.registered ?? false), registered: sock?.authState?.creds?.registered ?? false, pendingCode: pairingState.code, phoneCodeExpiresAt: pairingState.expiresAt, loggedOut: lastDisconnectCode === DisconnectReason.loggedOut });
   }
+  if (req.method === 'GET' && url.pathname === '/qr') {
+    // QR de pareamento para escanear com o celular.
+    // O Baileys só emite o QR quando o socket (não pareado) conecta
+    // e o servidor envia o stanza pair-device — por isso espera-se
+    // até waitMs (padrão 25 s) por um QR fresco antes de desistir.
+    // Não força QR quando há código pendente válido: pedir código
+    // e QR ao mesmo tempo mistura as identidades e pode invalidar o
+    // código que o usuário já está digitando.
+    if (sock?.authState?.creds?.registered) return send(res, 409, { error: 'ALREADY_REGISTERED' });
+    if (pendingCodeValid()) return send(res, 409, { error: 'PAIRING_CODE_PENDING' });
+    // Depois de um 401 o socket foi limpo e não recriado: abre um
+    // novo aqui, com identidade fresca, para este pedido de QR.
+    if (!sock) {
+      try { sock = await openSocket(); } catch (e) { console.error('[wa-service] falha ao abrir socket para QR:', e?.message ?? e); }
+    }
+    const waitMs = Math.min(Math.max(Number(url.searchParams.get('waitMs') || 25_000), 0), 55_000);
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      if (qrFresh()) return send(res, 200, { qr: latestQr.qr, updatedAt: latestQr.updatedAt });
+      if (sock?.authState?.creds?.registered) return send(res, 409, { error: 'ALREADY_REGISTERED' });
+      await sleep(500);
+    }
+    if (qrFresh()) return send(res, 200, { qr: latestQr.qr, updatedAt: latestQr.updatedAt });
+    return send(res, 404, { error: 'NO_QR_YET' });
+  }
   if (req.method === 'POST' && url.pathname === '/warm') {
     const t = Date.now();
     const ready = await waitForSocketOpen(10_000);
@@ -343,6 +404,7 @@ const server = http.createServer(async (req, res) => {
       await closeSocket();
       try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
       sock = await openSocket();
+      clearQr(); // identidade nova: o QR antigo (se houver) está morto
     }
     // Depois de um 401 o socket foi limpo e não recriado: abre um novo
     // aqui, com identidade fresca, para este pedido de pareamento.
@@ -382,6 +444,7 @@ const server = http.createServer(async (req, res) => {
         await closeSocket();
         try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
         await clearPairingState();
+        clearQr();
         loggedOutCleaned = true;
         // Não abre socket novo aqui: o próximo pedido de pareamento o fará.
       }
@@ -456,6 +519,7 @@ const server = http.createServer(async (req, res) => {
     await closeSocket();
     try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
     await clearPairingState();
+    clearQr();
     sock = await openSocket();
     return send(res, 200, { ok: true });
   }

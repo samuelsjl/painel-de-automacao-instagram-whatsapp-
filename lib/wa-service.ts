@@ -49,13 +49,38 @@ async function call<T>(path: string, body?: unknown, timeoutMs = 30_000): Promis
   return data as T;
 }
 
-async function getStatus(): Promise<{ connected: boolean; registered: boolean; pendingCode: string | null; phoneCodeExpiresAt: string | null; loggedOut: boolean }> {
-  const res = await fetch(`${serviceUrl()}/status`, {
+async function get<T>(path: string, timeoutMs = 10_000): Promise<T> {
+  const res = await fetch(`${serviceUrl()}${path}`, {
     headers: { 'x-wa-service-token': serviceToken() },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!res.ok) throw new PairingError('CONNECTION_FAILED');
-  return (await res.json()) as { connected: boolean; registered: boolean; pendingCode: string | null; phoneCodeExpiresAt: string | null; loggedOut: boolean };
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const code = String(data.error ?? 'CONNECTION_FAILED');
+    throw new PairingError(code);
+  }
+  return data as T;
+}
+
+async function getStatus(): Promise<{ connected: boolean; registered: boolean; pendingCode: string | null; phoneCodeExpiresAt: string | null; loggedOut: boolean }> {
+  return get<{ connected: boolean; registered: boolean; pendingCode: string | null; phoneCodeExpiresAt: string | null; loggedOut: boolean }>('/status', 10_000);
+}
+
+// QR de pareamento do serviço persistente. `waitMs` é quanto tempo
+// esperar o Baileys emitir o QR (o socket emite quando conecta e o
+// servidor envia o stanza pair-device). Sem WA_SERVICE_URL o QR não
+// existe: o fallback local (serverless) nunca emite QR.
+export async function getWhatsAppQr(waitMs = 25_000): Promise<{ qr: string; updatedAt: string } | null> {
+  if (!enabled()) throw new PairingError('QR_UNAVAILABLE');
+  try {
+    return await get<{ qr: string; updatedAt: string }>(`/qr?waitMs=${Math.min(Math.max(waitMs, 0), 55_000)}`, waitMs + 10_000);
+  } catch (e) {
+    // 404 = o socket ainda não emitiu QR (ex.: rede bloqueada ou
+    // servidor fechou a conexão antes do pair-device). Não é erro
+    // fatal: o painel mostra "gerando…" e tenta de novo.
+    if (e instanceof PairingError && e.message === 'NO_QR_YET') return null;
+    throw e;
+  }
 }
 
 export async function requestPairingCode(phoneDigits: string): Promise<{
@@ -133,6 +158,9 @@ export function pairingErrorMessage(e: unknown): string {
       case 'ALREADY_REGISTERED': return 'WhatsApp já pareado neste aparelho, mas a conexão não abriu agora. Toque em "Verificar conexão".';
       case 'TIMEOUT': return 'O WhatsApp demorou demais para responder. Tente gerar o código de novo.';
       case 'RATE_LIMITED': return 'O WhatsApp bloqueou novas tentativas por enquanto (muitas tentativas seguidas). Aguarde alguns minutos e gere um código novo.';
+      case 'QR_UNAVAILABLE': return 'O QR Code precisa do serviço do WhatsApp sempre ligado, que não está configurado. Use o pareamento por código.';
+      case 'PAIRING_CODE_PENDING': return 'Há um código de pareamento válido agora — use ele, ou espere expirar para gerar o QR.';
+      case 'NO_QR_YET': return 'O WhatsApp ainda não emitiu o QR Code. Aguarde alguns segundos e toque em "Gerar QR Code" de novo.';
       case 'CONNECTION_FAILED': return 'Não consegui falar com o serviço do WhatsApp agora. Confira se ele está no ar e tente de novo.';
       default: return e.message;
     }
