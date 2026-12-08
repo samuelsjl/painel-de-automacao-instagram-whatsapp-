@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
+import QRCode from 'qrcode';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import { pairingErrorMessage, pairingIdentityMatches, requestPairingCode } from '@/lib/wa-service';
+import { getWhatsAppQr, pairingErrorMessage, pairingIdentityMatches, requestPairingCode } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -21,15 +22,79 @@ export async function POST(req: Request) {
   db.settings.whatsappStatus = 'aguardando_pareamento';
 
   if (method === 'qr') {
-    db.settings.whatsappQrUrl = null;
-    db.settings.whatsappQrAt = null;
-    logActivity(db, 'whatsapp', 'Pareamento iniciado pelo painel — gerando o QR Code do WhatsApp Web.');
+    // Pareamento por QR de verdade: o wa-service (serviço persistente)
+    // guarda o QR emitido pelo Baileys e devolve a string; aqui ela
+    // vira imagem PNG (data URL) para o painel mostrar e escanear.
+    // O QR gira a cada ~20-60 s — o painel busca um novo enquanto
+    // estiver aguardando pareamento (GET /api/whatsapp/qr).
+    logActivity(db, 'whatsapp', 'Pareamento por QR iniciado pelo painel — buscando o QR Code do WhatsApp Web.');
     await saveDb(db);
-    return NextResponse.json({
-      method,
-      status: 'aguardando_pareamento',
-      message: 'O QR Code do WhatsApp Web ainda depende da sessão do agente. Use o pareamento por código, que gera na hora aqui mesmo.',
-    });
+    try {
+      const found = await getWhatsAppQr(25_000);
+      if (!found) {
+        const db404 = await loadDb();
+        db404.settings.whatsappQrUrl = null;
+        db404.settings.whatsappQrAt = null;
+        await saveDb(db404);
+        return NextResponse.json({ error: 'O WhatsApp ainda não emitiu o QR Code. Aguarde alguns segundos e toque em "Gerar QR Code" de novo.' }, { status: 404 });
+      }
+      const qrUrl = await QRCode.toDataURL(found.qr, { width: 320, margin: 1 });
+      const db2 = await loadDb();
+      db2.settings.whatsappQrUrl = qrUrl;
+      db2.settings.whatsappQrAt = found.updatedAt;
+      db2.settings.whatsappStatus = 'aguardando_pareamento';
+      logActivity(db2, 'whatsapp', 'QR Code do WhatsApp disponível no painel.');
+      await saveDb(db2);
+      // Em segundo plano, espera o Samuel escanear o QR no celular.
+      waitUntil(
+        (async () => {
+          try {
+            await new Promise<void>((resolve) => {
+              const check = async () => {
+                try {
+                  const { checkWhatsAppConnection } = await import('@/lib/wa-service');
+                  const c = await checkWhatsAppConnection(15_000);
+                  if (c.connected) {
+                    const fresh = await loadDb();
+                    fresh.settings.whatsappStatus = 'conectado';
+                    fresh.settings.whatsappQrUrl = null;
+                    fresh.settings.whatsappQrAt = null;
+                    logActivity(fresh, 'whatsapp', 'WhatsApp pareado por QR Code e pronto para postar nos grupos.');
+                    await saveDb(fresh);
+                    resolve();
+                    return;
+                  }
+                } catch { /* tenta de novo */ }
+                setTimeout(check, 3000);
+              };
+              void check();
+              setTimeout(resolve, 47_000);
+            });
+          } catch {
+            // Observador de fundo nunca derruba a resposta.
+          }
+        })(),
+      );
+      return NextResponse.json({
+        method,
+        status: 'aguardando_pareamento',
+        qrUrl,
+        updatedAt: found.updatedAt,
+        message: 'Escaneie o QR Code com o WhatsApp do celular em Aparelhos conectados → Conectar um aparelho.',
+      });
+    } catch (e) {
+      if (e instanceof Error && e.message === 'ALREADY_REGISTERED') {
+        const db3 = await loadDb();
+        db3.settings.whatsappStatus = 'conectado';
+        db3.settings.whatsappQrUrl = null;
+        db3.settings.whatsappQrAt = null;
+        await saveDb(db3);
+        return NextResponse.json({ method, status: 'conectado', message: 'WhatsApp já está pareado.' });
+      }
+      const msg = pairingErrorMessage(e);
+      console.error('[whatsapp] QR falhou:', e instanceof Error ? e.message : String(e));
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
   }
 
   const phone = String(body.phone ?? db.settings.whatsappPhone ?? '').replace(/\D/g, '').slice(0, 20);
