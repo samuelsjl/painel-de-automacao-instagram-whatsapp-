@@ -101,32 +101,102 @@ function qrFresh() {
 }
 
 // --- espelho das credenciais no Vercel Blob (best-effort) ---
-async function saveAuthToBlob() {
-  if (!BLOB_TOKEN) return;
-  try {
-    const { put } = await import('@vercel/blob');
-    const files = await fs.readdir(AUTH_DIR);
-    for (const file of files) {
-      if (file === 'pairing-state.json') continue;
-      const data = await fs.readFile(path.join(AUTH_DIR, file));
-      await put(`wa-auth-${file}`, data, { access: 'public', addRandomSuffix: false, contentType: 'application/json', token: BLOB_TOKEN });
-    }
-  } catch { /* best-effort: o disco persistente é a fonte principal */ }
+// Todas as operações no espelho passam por uma fila serializada: um
+// save disparado por um socket que depois tomou 401 nunca executa
+// DEPOIS do delete da limpeza (ressuscitando a identidade morta), e
+// o delete nunca apaga o espelho de uma identidade nova já salva.
+let blobOpChain = Promise.resolve();
+function queueBlobOp(fn) {
+  const run = blobOpChain.then(fn, fn);
+  blobOpChain = run.catch(() => {});
+  return run;
 }
-async function loadAuthFromBlob() {
-  if (!BLOB_TOKEN) return;
-  try {
-    const { list } = await import('@vercel/blob');
-    const { blobs } = await list({ prefix: 'wa-auth-', token: BLOB_TOKEN });
-    await fs.mkdir(AUTH_DIR, { recursive: true });
-    await Promise.all(blobs.map(async (blob) => {
-      const name = blob.pathname.slice('wa-auth-'.length);
-      if (!name || name.includes('/')) return;
-      const res = await fetch(blob.url, { cache: 'no-store' });
-      if (!res.ok) return;
-      await fs.writeFile(path.join(AUTH_DIR, name), Buffer.from(await res.arrayBuffer()));
-    }));
-  } catch { /* sem credenciais salvas ainda */ }
+// `gen` é a geração do socket dono das credenciais. Se a geração já
+// morreu (401/limpeza/troca de socket), o save é descartado: nunca
+// espelhar credencial de socket rejeitado pelo servidor.
+function saveAuthToBlob(gen) {
+  if (!BLOB_TOKEN) return Promise.resolve();
+  return queueBlobOp(async () => {
+    if (gen !== undefined && gen !== socketGeneration) return;
+    if (cleanupPromise || loggedOutCleaned) return;
+    try {
+      const { put } = await import('@vercel/blob');
+      const files = await fs.readdir(AUTH_DIR);
+      for (const file of files) {
+        if (file === 'pairing-state.json') continue;
+        if (gen !== undefined && gen !== socketGeneration) return;
+        const data = await fs.readFile(path.join(AUTH_DIR, file));
+        await put(`wa-auth-${file}`, data, { access: 'public', addRandomSuffix: false, contentType: 'application/json', token: BLOB_TOKEN });
+      }
+    } catch { /* best-effort: o disco persistente é a fonte principal */ }
+  });
+}
+// Apaga o espelho inteiro (wa-auth-*). Sem isso, o boot seguinte
+// restaurava do Blob a identidade que o servidor já rejeitou com
+// 401 e o ciclo connecting -> 401 se repetia para sempre.
+function deleteAuthFromBlob(prefetchedBlobs) {
+  if (!BLOB_TOKEN) return Promise.resolve();
+  return queueBlobOp(async () => {
+    try {
+      const { list, del } = await import('@vercel/blob');
+      const blobs = prefetchedBlobs ?? (await list({ prefix: 'wa-auth-', token: BLOB_TOKEN })).blobs;
+      if (blobs.length) await del(blobs.map((b) => b.url), { token: BLOB_TOKEN });
+    } catch { /* best-effort */ }
+  });
+}
+async function readLocalCreds() {
+  try { return JSON.parse(await fs.readFile(path.join(AUTH_DIR, 'creds.json'), 'utf8')); }
+  catch { return null; }
+}
+// Boot: só restaura identidade REGISTRADA. Credencial não registrada
+// (pareamento que nunca completou ou identidade rejeitada) travava o
+// serviço: o socket abria com ela, tomava 401 antes de emitir QR e
+// nenhum pareamento novo era possível. Sem identidade registrada em
+// lugar nenhum, começa limpo — disco e espelho — e o primeiro
+// GET /qr ou POST /pairing abre socket com identidade fresca.
+async function restoreAuthOnBoot() {
+  const localCreds = await readLocalCreds();
+  if (localCreds?.registered) {
+    console.log('[wa-service] boot: identidade registrada no disco — mantendo');
+    return;
+  }
+  let blobs = null;
+  if (BLOB_TOKEN) {
+    try {
+      const { list } = await import('@vercel/blob');
+      blobs = (await list({ prefix: 'wa-auth-', token: BLOB_TOKEN })).blobs;
+    } catch { blobs = null; /* Blob inacessível: não apaga o espelho às cegas */ }
+  }
+  const credsBlob = blobs?.find((b) => b.pathname === 'wa-auth-creds.json');
+  let blobCredsUnreadable = false;
+  if (credsBlob) {
+    try {
+      const res = await fetch(credsBlob.url, { cache: 'no-store' });
+      const blobCreds = res.ok ? await res.json() : null;
+      if (!blobCreds) blobCredsUnreadable = true;
+      if (blobCreds?.registered) {
+        console.log('[wa-service] boot: restaurando identidade registrada do Blob');
+        await fs.rm(AUTH_DIR, { recursive: true, force: true });
+        await fs.mkdir(AUTH_DIR, { recursive: true });
+        await Promise.all(blobs.map(async (blob) => {
+          const name = blob.pathname.slice('wa-auth-'.length);
+          if (!name || name.includes('/')) return;
+          const r = await fetch(blob.url, { cache: 'no-store' });
+          if (!r.ok) return;
+          await fs.writeFile(path.join(AUTH_DIR, name), Buffer.from(await r.arrayBuffer()));
+        }));
+        return;
+      }
+    } catch { blobCredsUnreadable = true; /* cai para o começo limpo abaixo */ }
+  }
+  if (localCreds || blobs?.length) {
+    console.log('[wa-service] boot: sem identidade registrada — limpando credenciais locais e espelho do Blob');
+    try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+    // Só apaga o espelho quando deu para ler o creds.json dele e
+    // confirmar que não é registrado; falha transitória de leitura
+    // não pode destruir uma identidade registrada válida.
+    if (blobs && !blobCredsUnreadable) await deleteAuthFromBlob(blobs);
+  }
 }
 
 // --- socket persistente ---
@@ -151,6 +221,12 @@ let lastConnectionUpdateAt = 0;
 let socketCreatedAt = 0;
 let lastRecreateAt = 0;
 let recreating = false;
+let cleanupPromise = null; // limpeza pós-401 em andamento; /qr e
+// /pairing aguardam ela terminar antes de abrir socket novo — sem
+// isso o polling do painel reabria o socket relendo os creds velhos
+// ainda não apagados e tomava 401 de novo, em ciclo.
+let openingPromise = null; // serializa openSocket concorrentes (polling)
+let credsSavePromise = null; // saveCreds em curso, aguardado na limpeza
 
 function pendingCodeValid() {
   return !!(pairingState.code && pairingState.expiresAt && Date.parse(pairingState.expiresAt) > Date.now());
@@ -169,7 +245,7 @@ async function maybeRecreateSocket(reason) {
   if (recreating) return;
   // Depois de um 401 as credenciais estão mortas e o AUTH_DIR foi limpo:
   // não recria o socket — só o próximo pedido de pareamento abre um novo.
-  if (loggedOutCleaned) return;
+  if (loggedOutCleaned || cleanupPromise) return;
   if (pendingCodeValid()) {
     console.log(`[wa-service] keepalive: código pendente válido — socket mantido (${reason})`);
     return;
@@ -200,12 +276,56 @@ async function loadBaileysVersion() {
 async function closeSocket() {
   const old = sock;
   sock = null;
+  socketGeneration += 1; // invalida handlers/saves do socket antigo
   if (!old) return;
   try { old.ev.removeAllListeners(); } catch { /* ignore */ }
   try { await old.end(undefined); } catch { /* ignore */ }
+  if (credsSavePromise) { try { await Promise.race([credsSavePromise, sleep(5_000)]); } catch { /* ignore */ } }
 }
 
-async function openSocket() {
+// Limpeza completa de uma identidade morta/descartada (401, disconnect,
+// código expirado): fecha o socket, apaga o AUTH_DIR E o espelho no
+// Blob, e só devolve o controle quando tudo terminou. Quem chama
+// openSocket em seguida (ou um /qr do polling) aguarda esta promise,
+// então nenhum socket novo lê credencial velha. Idempotente: chamadas
+// concorrentes compartilham a mesma limpeza.
+function cleanupDeadAuth(reason) {
+  if (cleanupPromise) return cleanupPromise;
+  const old = sock;
+  sock = null;
+  socketOpen = false;
+  loggedOutCleaned = true;
+  socketGeneration += 1; // handlers e saves da identidade morta são ignorados
+  clearQr();
+  pairingState = { code: null, expiresAt: null, phone: null };
+  cleanupPromise = (async () => {
+    try { old?.ev?.removeAllListeners?.(); } catch { /* ignore */ }
+    try { await old?.end?.(undefined); } catch { /* ignore */ }
+    if (credsSavePromise) { try { await Promise.race([credsSavePromise, sleep(5_000)]); } catch { /* ignore */ } }
+    await sleep(100); // deixa qualquer escrita já em curso terminar antes do rm
+    try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+    await deleteAuthFromBlob();
+    await clearPairingState();
+    clearQr();
+    console.log(`[wa-service] credenciais limpas (${reason}) — disco e Blob; próximo pareamento usa identidade fresca`);
+  })().finally(() => { cleanupPromise = null; });
+  return cleanupPromise;
+}
+async function awaitCleanup() {
+  if (cleanupPromise) { try { await cleanupPromise; } catch { /* ignore */ } }
+}
+
+function openSocket() {
+  // Serializa aberturas concorrentes (polling do painel) e nunca abre
+  // socket enquanto a limpeza pós-401 não terminou.
+  if (openingPromise) return openingPromise;
+  openingPromise = (async () => {
+    await awaitCleanup();
+    return openSocketInternal();
+  })().finally(() => { openingPromise = null; });
+  return openingPromise;
+}
+async function openSocketInternal() {
   // Defeito 1 (flag 401 travada): `lastDisconnectCode` só era zerado no
   // evento `open`, que nunca acontece sem pareamento. Depois do primeiro
   // 401, `/status` mostrava `loggedOut=true` para sempre e
@@ -235,10 +355,15 @@ async function openSocket() {
     syncFullHistory: false,
     ...(baileysVersion ? { version: baileysVersion } : {}),
   });
-  s.ev.on('creds.update', async () => {
-    if (gen !== socketGeneration) return; // socket antigo, ignorado
-    try { await saveCreds(); } catch { /* ignore */ }
-    void saveAuthToBlob();
+  sock = s;
+  s.ev.on('creds.update', () => {
+    if (gen !== socketGeneration) return; // socket antigo/morto, ignorado
+    credsSavePromise = (async () => {
+      try { await saveCreds(); } catch { /* ignore */ }
+      // Só espelha se esta geração continua viva — socket que tomou
+      // 401 não re-espelha as credenciais mortas no Blob.
+      if (gen === socketGeneration) await saveAuthToBlob(gen);
+    })();
     if (s.authState?.creds?.registered) { void clearPairingState(); clearQr(); }
   });
   s.ev.on('connection.update', (u) => {
@@ -272,18 +397,10 @@ async function openSocket() {
         // socket com as mesmas credenciais — só o próximo pedido de
         // pareamento abre um socket novo, com identidade fresca.
         console.log('[wa-service] logout detectado (401) — limpando credenciais, sem recriar o socket');
-        const old = sock;
-        sock = null;
-        loggedOutCleaned = true;
-        try { old?.ev?.removeAllListeners?.(); } catch { /* ignore */ }
-        void (async () => {
-          try { await old?.end?.(undefined); } catch { /* ignore */ }
-          await sleep(100); // deixa um saveCreds já em curso terminar antes do rm
-          try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
-          await clearPairingState();
-          clearQr();
-          console.log('[wa-service] credenciais 401 limpas — aguardando próximo pedido de pareamento');
-        })();
+        // Limpeza aguardável (disco + espelho no Blob): um GET /qr ou
+        // POST /pairing que chegue durante a limpeza espera ela
+        // terminar e só então abre socket com identidade fresca.
+        void cleanupDeadAuth('401');
         return;
       }
       // Baileys reconecta sozinho; só recria manualmente se o websocket
@@ -362,6 +479,7 @@ const server = http.createServer(async (req, res) => {
     // Não força QR quando há código pendente válido: pedir código
     // e QR ao mesmo tempo mistura as identidades e pode invalidar o
     // código que o usuário já está digitando.
+    await awaitCleanup(); // não lê credencial velha durante a limpeza pós-401
     if (sock?.authState?.creds?.registered) return send(res, 409, { error: 'ALREADY_REGISTERED' });
     if (pendingCodeValid()) return send(res, 409, { error: 'PAIRING_CODE_PENDING' });
     // Depois de um 401 o socket foi limpo e não recriado: abre um
@@ -380,6 +498,7 @@ const server = http.createServer(async (req, res) => {
     return send(res, 404, { error: 'NO_QR_YET' });
   }
   if (req.method === 'POST' && url.pathname === '/warm') {
+    await awaitCleanup();
     const t = Date.now();
     const ready = await waitForSocketOpen(10_000);
     return send(res, 200, { ready, ms: Date.now() - t });
@@ -391,6 +510,7 @@ const server = http.createServer(async (req, res) => {
     if (phone.length < 10) return send(res, 400, { error: 'Informe o número de WhatsApp com DDD.' });
     const fullPhone = phone.startsWith('55') ? phone : `55${phone}`;
     console.log(`[wa-service] pedido de pareamento recebido, phone=${fullPhone}`);
+    await awaitCleanup(); // idem /qr: só abre socket depois da limpeza pós-401
     // Código ainda válido: devolve ele, sem descartar a identidade.
     if (pairingState.code && pairingState.expiresAt && Date.parse(pairingState.expiresAt) - Date.now() > 15_000) {
       console.log(`[wa-service] devolvendo código pendente válido para ${fullPhone}`);
@@ -405,8 +525,9 @@ const server = http.createServer(async (req, res) => {
     // senão o `creds.update` do socket velho reescreve o creds.json antigo
     // por cima do diretório recém-limpo.
     if (!sock?.authState?.creds?.registered && sock?.authState?.creds?.pairingCode) {
-      await closeSocket();
-      try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+      // cleanupDeadAuth também apaga o espelho no Blob — sem isso o
+      // boot seguinte restaurava a identidade descartada.
+      await cleanupDeadAuth('codigo-expirado');
       sock = await openSocket();
       clearQr(); // identidade nova: o QR antigo (se houver) está morto
     }
@@ -425,7 +546,7 @@ const server = http.createServer(async (req, res) => {
       pairingState = { code: formatted, expiresAt, phone: fullPhone };
       await savePairingState();
       try { await saveCredsFn?.(); } catch { /* ignore */ }
-      await saveAuthToBlob();
+      await saveAuthToBlob(socketGeneration);
       console.log(`[wa-service] código gerado em ${Date.now() - started}ms para ${fullPhone}, expira em ${expiresAt}`);
       return send(res, 200, { code: formatted, expiresAt, generatedInMs: Date.now() - started });
     } catch (e) {
@@ -441,16 +562,17 @@ const server = http.createServer(async (req, res) => {
     // Sem socket (limpo após um 401): não há o que esperar — e não recria
     // aqui; só o próximo pedido de pareamento abre um socket novo.
     if (!sock) return send(res, 200, { connected: false, registered: false, loggedOut: loggedOutCleaned });
+    const genAtStart = socketGeneration;
     const registered = await waitForRegistered(timeoutMs);
     if (!registered) {
       const loggedOut = lastDisconnectCode === DisconnectReason.loggedOut;
       if (loggedOut) {
-        await closeSocket();
-        try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
-        await clearPairingState();
-        clearQr();
-        loggedOutCleaned = true;
-        // Não abre socket novo aqui: o próximo pedido de pareamento o fará.
+        // O handler do 401 já disparou a limpeza (geração mudou);
+        // aguardar garante disco e Blob limpos antes de responder.
+        // Se a geração não mudou, limpa aqui. Nunca limpa por cima
+        // de um socket novo que um /qr concorrente já abriu.
+        if (genAtStart === socketGeneration) await cleanupDeadAuth('401-verify');
+        else await awaitCleanup();
       }
       return send(res, 200, { connected: false, registered: false, loggedOut });
     }
@@ -520,10 +642,7 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { connected: true, groups, contacts });
   }
   if (req.method === 'POST' && url.pathname === '/disconnect') {
-    await closeSocket();
-    try { await fs.rm(AUTH_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
-    await clearPairingState();
-    clearQr();
+    await cleanupDeadAuth('disconnect'); // disco + espelho no Blob
     sock = await openSocket();
     return send(res, 200, { ok: true });
   }
@@ -531,7 +650,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 (async () => {
-  await loadAuthFromBlob();
+  await restoreAuthOnBoot();
   await loadPairingState();
   // Busca a versão atual do protocolo no boot (a 7.1.1 já é a 7.x mais
   // recente); se a busca falhar, usa a versão padrão do pacote.
