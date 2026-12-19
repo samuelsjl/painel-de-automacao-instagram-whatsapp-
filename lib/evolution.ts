@@ -42,6 +42,39 @@ export function evolutionInstance(): string {
   return instanceName();
 }
 
+// A Evolution devolve erro em vários formatos conforme o endpoint:
+//   { message: "texto" }
+//   { status, error, message: { message: ["texto", ...] } }
+//   { message: ["texto"], error: "..." }
+// Extrai o texto real de qualquer um deles (string, array ou objeto
+// aninhado), sem despejar o corpo inteiro no log.
+function extractErrorMessage(value: unknown, depth = 0): string {
+  if (depth > 5 || value == null) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => extractErrorMessage(item, depth + 1)).filter(Boolean).join('; ');
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    for (const field of ['message', 'error', 'details', 'description', 'response']) {
+      const text = extractErrorMessage(record[field], depth + 1);
+      if (text) return text;
+    }
+  }
+  return '';
+}
+
+// Nunca deixar a chave/token vazar para log ou mensagem de erro,
+// mesmo se o serviço ecoar algo inesperado no corpo da resposta.
+function redactSecrets(text: string): string {
+  let out = text;
+  for (const secret of [apiKey(), instanceToken()]) {
+    if (secret) out = out.split(secret).join('[redacted]');
+  }
+  return out;
+}
+
 async function evo(path: string, init: RequestInit = {}, useInstanceToken = false): Promise<unknown> {
   if (!evolutionConfigured()) throw new EvolutionError('EVOLUTION_NOT_CONFIGURED');
   const key = useInstanceToken && instanceToken() ? instanceToken() : apiKey();
@@ -50,10 +83,21 @@ async function evo(path: string, init: RequestInit = {}, useInstanceToken = fals
     headers: { apikey: key, 'Content-Type': 'application/json', ...(init.headers || {}) },
     signal: AbortSignal.timeout(30_000),
   });
-  const data: unknown = await res.json().catch(() => ({}));
+  const raw = await res.text().catch(() => '');
+  let data: unknown = {};
+  if (raw) {
+    try {
+      data = JSON.parse(raw) as unknown;
+    } catch {
+      data = raw;
+    }
+  }
   if (!res.ok) {
-    const msg = (data as Record<string, unknown>)?.message;
-    throw new EvolutionError(typeof msg === 'string' && msg ? msg : `Evolution ${res.status}`, res.status);
+    const message = redactSecrets(extractErrorMessage(data)) || `Evolution ${res.status}`;
+    // Log só no servidor: método, caminho (sem query, que pode ter
+    // número de telefone), status e a mensagem real. Sem chave.
+    console.error(`[evolution] ${init.method ?? 'GET'} ${path.split('?')[0]} -> ${res.status}: ${message}`);
+    throw new EvolutionError(message, res.status);
   }
   return data;
 }
@@ -69,34 +113,63 @@ export interface EvolutionStatus {
 }
 
 function normalizeState(raw: unknown): EvolutionState {
-  const s = (raw as { instance?: { state?: string }; state?: string }) ?? {};
-  const state = String(s.instance?.state ?? s.state ?? '').toLowerCase();
-  if (state === 'open') return 'open';
+  // Formatos v2: fetchInstances traz `connectionStatus` no item;
+  // connectionState traz { instance: { state } }. Aceita os dois
+  // (e variantes antigas) em qualquer nível.
+  const s = (raw as {
+    instance?: { state?: string; connectionStatus?: string; status?: string };
+    state?: string;
+    connectionStatus?: string;
+    status?: string;
+  }) ?? {};
+  const state = String(
+    s.connectionStatus ?? s.instance?.connectionStatus ?? s.state ?? s.instance?.state ?? s.status ?? s.instance?.status ?? '',
+  ).toLowerCase();
+  if (state === 'open' || state === 'connected') return 'open';
   if (state === 'connecting') return 'connecting';
-  if (state === 'close' || state === 'closed') return 'close';
+  if (state === 'close' || state === 'closed' || state === 'disconnected') return 'close';
   return 'unknown';
 }
 
-// Lista as instâncias (chave global) e diz se a nossa já existe.
+// Lista as instâncias (chave global). Formato v2.3.8: array de
+// { id, name, connectionStatus, ownerJid, profileName, integration,
+//   number, ... }. Versões antigas aninhavam em { instance: {...} }.
 export async function fetchInstances(): Promise<{ name: string; state: EvolutionState }[]> {
   const data = (await evo('/instance/fetchInstances')) as unknown;
-  const list = Array.isArray(data) ? data : [];
+  const list = Array.isArray(data)
+    ? data
+    : Array.isArray((data as { instances?: unknown })?.instances)
+      ? ((data as { instances: unknown[] }).instances)
+      : Array.isArray((data as { data?: unknown })?.data)
+        ? ((data as { data: unknown[] }).data)
+        : [];
   return list.map((i) => {
-    const item = i as { instance?: { instanceName?: string; state?: string }; name?: string; state?: string };
+    const item = i as {
+      instance?: { instanceName?: string; name?: string };
+      instanceName?: string;
+      name?: string;
+    };
     return {
-      name: String(item.instance?.instanceName ?? item.name ?? ''),
+      name: String(item.name ?? item.instanceName ?? item.instance?.name ?? item.instance?.instanceName ?? ''),
       state: normalizeState(item),
     };
   });
 }
 
-export async function instanceExists(): Promise<boolean> {
+// exists=null quando não deu para listar (erro de rede/serviço):
+// diferente de "não existe", para não tentar recriar à toa.
+async function findInstance(): Promise<{ exists: boolean | null; state: EvolutionState }> {
   try {
     const list = await fetchInstances();
-    return list.some((i) => i.name === instanceName());
+    const found = list.find((i) => i.name === instanceName());
+    return found ? { exists: true, state: found.state } : { exists: false, state: 'close' };
   } catch {
-    return false;
+    return { exists: null, state: 'unknown' };
   }
+}
+
+export async function instanceExists(): Promise<boolean> {
+  return (await findInstance()).exists === true;
 }
 
 // Estado da conexão da instância: open = WhatsApp conectado.
@@ -104,29 +177,60 @@ export async function getEvolutionStatus(): Promise<EvolutionStatus> {
   if (!evolutionConfigured()) {
     return { configured: false, instance: instanceName(), instanceExists: null, state: 'unknown', connected: false };
   }
-  const exists = await instanceExists().catch(() => false);
-  if (!exists) {
+  const found = await findInstance();
+  if (found.exists === false) {
     return { configured: true, instance: instanceName(), instanceExists: false, state: 'close', connected: false };
   }
   try {
     const data = await evo(`/instance/connectionState/${instanceName()}`, {}, true);
     const state = normalizeState(data);
-    return { configured: true, instance: instanceName(), instanceExists: true, state, connected: state === 'open' };
-  } catch {
-    return { configured: true, instance: instanceName(), instanceExists: true, state: 'unknown', connected: false };
+    return {
+      configured: true,
+      instance: instanceName(),
+      instanceExists: true,
+      // Se o connectionState vier sem estado reconhecível, usa o
+      // connectionStatus da listagem.
+      state: state === 'unknown' ? found.state : state,
+      connected: (state === 'unknown' ? found.state : state) === 'open',
+    };
+  } catch (e) {
+    if (found.exists === null && e instanceof EvolutionError && e.status === 404) {
+      return { configured: true, instance: instanceName(), instanceExists: false, state: 'close', connected: false };
+    }
+    return {
+      configured: true,
+      instance: instanceName(),
+      instanceExists: found.exists,
+      state: found.state,
+      connected: found.state === 'open',
+    };
   }
 }
 
 // Cria a instância se ela ainda não existir. Não é chamada
 // automaticamente: o painel só cria quando o Samuel toca em
-// "Criar instância" (ou em "Gerar QR Code" sem instância).
+// "Gerar QR Code" sem instância. Se ela já existir (mesmo
+// desconectada), devolve alreadyExists e o fluxo segue direto
+// para o connect/QR, sem recriar.
 export async function createInstance(): Promise<{ created: boolean; alreadyExists: boolean }> {
-  if (await instanceExists()) return { created: false, alreadyExists: true };
-  await evo('/instance/create', {
-    method: 'POST',
-    body: JSON.stringify({ instanceName: instanceName(), qrcode: true, integration: 'WHATSAPP-BAILEYS' }),
-  });
-  return { created: true, alreadyExists: false };
+  if ((await findInstance()).exists === true) return { created: false, alreadyExists: true };
+  try {
+    // Payload v2.3.8: instanceName + qrcode + integration.
+    await evo('/instance/create', {
+      method: 'POST',
+      body: JSON.stringify({ instanceName: instanceName(), qrcode: true, integration: 'WHATSAPP-BAILEYS' }),
+    });
+    return { created: true, alreadyExists: false };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    const saysExists = /already exists|already in use|instance.*exists|já existe|ja existe|nome.*em uso/i.test(message);
+    // Corrida/criação parcial: se a listagem agora mostra a
+    // instância, trata como existente mesmo com outra mensagem.
+    if (saysExists || (await findInstance()).exists === true) {
+      return { created: false, alreadyExists: true };
+    }
+    throw e;
+  }
 }
 
 // QR Code da Evolution para escanear no celular. Devolve a imagem
@@ -136,12 +240,23 @@ export async function createInstance(): Promise<{ created: boolean; alreadyExist
 export async function getEvolutionQr(phoneDigits?: string): Promise<{ qrUrl: string | null; code: string | null }> {
   const suffix = phoneDigits ? `?number=${encodeURIComponent(phoneDigits)}` : '';
   const data = (await evo(`/instance/connect/${instanceName()}${suffix}`, {}, true)) as Record<string, unknown>;
-  const base64 = typeof data.base64 === 'string' && data.base64 ? data.base64 : null;
+  // v2.3.8 devolve { pairingCode, code, base64, count } na raiz;
+  // algumas respostas aninham em { qrcode: { base64, code } }.
+  const nested = (data.qrcode ?? {}) as Record<string, unknown>;
+  const base64 = typeof data.base64 === 'string' && data.base64
+    ? data.base64
+    : typeof nested.base64 === 'string' && nested.base64
+      ? nested.base64
+      : null;
   const code = typeof data.code === 'string' && data.code
     ? data.code
     : typeof data.pairingCode === 'string' && data.pairingCode
       ? data.pairingCode
-      : null;
+      : typeof nested.code === 'string' && nested.code
+        ? nested.code
+        : typeof nested.pairingCode === 'string' && nested.pairingCode
+          ? nested.pairingCode
+          : null;
   return { qrUrl: base64, code };
 }
 
