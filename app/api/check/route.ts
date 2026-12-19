@@ -19,6 +19,24 @@ export const maxDuration = 60;
 const DOWNLOAD_BATCH = 3;
 const DOWNLOAD_DEADLINE_MS = 35_000;
 
+// Corte temporal do download: o dono decidiu em 2026-12-19 às 16:49
+// (America/Fortaleza) que só quer baixar o que o perfil AINDA VAI
+// postar — nada do backlog antigo da biblioteca. Conteúdo publicado
+// antes ou exatamente neste instante é ignorado para download (não é
+// apagado nem muda de status). Para mudar o corte sem mexer no código,
+// defina DOWNLOAD_FROM_AT na Vercel (ISO 8601); valor inválido cai
+// neste padrão.
+const DOWNLOAD_FROM_DEFAULT = '2026-12-19T19:49:00Z';
+
+function downloadFromAt(): Date {
+  const fromEnv = process.env.DOWNLOAD_FROM_AT?.trim();
+  if (fromEnv) {
+    const parsed = new Date(fromEnv);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return new Date(DOWNLOAD_FROM_DEFAULT);
+}
+
 // Verificação a cada 30 minutos (Vercel Cron em vercel.json) e botão
 // "Verificar agora". Baixa a mídia dos conteúdos pendentes sem arquivo
 // (lib/instagram.ts, lote limitado), processa agendamentos vencidos e
@@ -33,9 +51,34 @@ export async function GET(req: Request) {
   db.settings.lastCheckAt = new Date().toISOString();
   const enabledProfiles = db.profiles.filter((p) => p.enabled);
 
+  // Automação desligada = nada acontece: nem download, nem postagem
+  // agendada. O dono liga quando colocar/ativar o perfil no painel.
+  const paused = !db.settings.automationEnabled;
+
+  // Só baixa conteúdo de perfil cadastrado E ativado. Conteúdo antigo
+  // ou de perfil removido/desativado fica parado na biblioteca.
+  const normalizeUsername = (value: string | null | undefined) =>
+    (value ?? '').trim().replace(/^@+/, '').toLowerCase();
+  const enabledUsernames = new Set(enabledProfiles.map((p) => normalizeUsername(p.username)));
+
   // 1) Download da mídia pendente (antes dos agendamentos, para um
   //    conteúdo agendado já sair com o arquivo quando possível).
   const semMidia = db.videos.filter((v) => v.status !== 'postado' && !hasDownloadedMedia(v));
+  const doPerfil = semMidia.filter((v) => enabledUsernames.has(normalizeUsername(v.sourceUsername)));
+  const skippedNoProfile = semMidia.length - doPerfil.length;
+  // Corte temporal: só entra no lote o que foi publicado DEPOIS do
+  // corte. Sem postCreatedAt, vale a data em que o registro entrou no
+  // painel. Data inválida/ausente conta como antigo (não baixa).
+  const cutoff = downloadFromAt();
+  const publishedAt = (v: (typeof semMidia)[number]) => {
+    const parsed = new Date(v.postCreatedAt ?? v.createdAt);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  };
+  const elegiveis = doPerfil.filter((v) => {
+    const at = publishedAt(v);
+    return at !== null && at.getTime() > cutoff.getTime();
+  });
+  const skippedOld = doPerfil.length - elegiveis.length;
   let downloaded = 0;
   let downloadFailed = 0;
   let thumbnailsOnly = 0;
@@ -55,7 +98,7 @@ export async function GET(req: Request) {
     error: string | null;
     tries: ResolveAttempt[];
   }[] = [];
-  for (const video of semMidia.slice(0, DOWNLOAD_BATCH)) {
+  for (const video of paused ? [] : elegiveis.slice(0, DOWNLOAD_BATCH)) {
     if (Date.now() - startedAt > DOWNLOAD_DEADLINE_MS) break;
     const result = await ensureMediaForVideo(video);
     attempts.push({
@@ -86,7 +129,8 @@ export async function GET(req: Request) {
   const now = new Date();
   let postedScheduled = 0;
   let failedScheduled = 0;
-  for (const item of db.scheduledPosts) {
+  // Pausado: agendamentos vencidos esperam, sem virar erro.
+  for (const item of paused ? [] : db.scheduledPosts) {
     if (item.status !== 'agendado' || new Date(item.scheduledAt) > now) continue;
     const video = db.videos.find((v) => v.id === item.videoId);
     const groups = db.groups.filter((g) => item.groupIds.includes(g.id) && g.enabled);
@@ -120,13 +164,19 @@ export async function GET(req: Request) {
   logActivity(
     db,
     'check',
-    `Verificação automática: ${enabledProfiles.length} perfil(is) monitorado(s), ${downloaded} mídia(s) baixada(s), ${downloadRemaining} aguardando download.`,
+    paused
+      ? 'Verificação pausada: automação desligada no painel. Nada foi baixado nem postado.'
+      : `Verificação automática: ${enabledProfiles.length} perfil(is) monitorado(s), ${downloaded} mídia(s) baixada(s), ${downloadRemaining} aguardando download (${skippedNoProfile} ignorado(s) por perfil não cadastrado/desativado, ${skippedOld} ignorado(s) por serem anteriores ao corte ${cutoff.toISOString()}).`,
   );
   await saveDb(db);
   const pending = db.videos.filter((v) => v.status === 'baixado' || v.status === 'na_fila');
   return NextResponse.json({
     checkedAt: db.settings.lastCheckAt,
+    paused,
     enabledProfiles: enabledProfiles.length,
+    skippedNoProfile,
+    downloadFromAt: cutoff.toISOString(),
+    skippedOld,
     // newVideos = conteúdos que ganharam o arquivo nesta verificação.
     newVideos: downloaded,
     downloaded,
@@ -140,9 +190,10 @@ export async function GET(req: Request) {
     pending: pending.length,
     postedScheduled,
     failedScheduled,
-    note:
-      downloadRemaining > 0
-        ? 'Ainda há conteúdos sem o arquivo de mídia. Se forem reels, o Instagram costuma recusar o MP4 a partir da Vercel: configure o Cobalt (COBALT_API_URL/COBALT_API_KEY) ou uma sessão (INSTAGRAM_SESSION_COOKIE) na Vercel.'
+    note: paused
+      ? 'Automação desligada no painel: nada foi baixado nem postado. Ligue a automação e ative um perfil para começar.'
+      : downloadRemaining > 0
+        ? `Ainda há conteúdos sem o arquivo de mídia. Só baixam os de perfis cadastrados e ativados publicados depois de ${cutoff.toISOString()}; o backlog antigo e os de outros perfis ficam parados.`
         : 'Todos os conteúdos da biblioteca estão com a mídia baixada.',
   });
 }
