@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import { pairingErrorMessage, sendVideosToGroups } from '@/lib/wa-service';
+import { refreshWhatsappStatus, sendVideosToGroups, whatsappErrorMessage } from '@/lib/whatsapp-channel';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -12,7 +12,11 @@ export const maxDuration = 60;
 export async function POST(req: Request) {
   const body = await req.json().catch(() => ({}));
   const db = await loadDb();
+  // Estado real da conexão antes de decidir: o status guardado pode
+  // estar atrasado (pareou ou caiu fora do painel).
+  await refreshWhatsappStatus(db);
   if (db.settings.whatsappStatus !== 'conectado') {
+    await saveDb(db);
     return NextResponse.json(
       { error: 'WhatsApp ainda não está conectado. Faça o pareamento em Conexões.', queued: 0 },
       { status: 409 },
@@ -37,7 +41,7 @@ export async function POST(req: Request) {
       targetGroups.map((g) => g.name),
     );
   } catch (e) {
-    return NextResponse.json({ error: pairingErrorMessage(e), queued: 0 }, { status: 502 });
+    return NextResponse.json({ error: whatsappErrorMessage(e), queued: 0 }, { status: 502 });
   }
   const sent = results.filter((r) => r.ok);
   const failed = results.filter((r) => !r.ok);

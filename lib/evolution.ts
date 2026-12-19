@@ -1,11 +1,8 @@
-// Cliente da Evolution API (v2.3.8) — pareamento por QR Code e envio
-// para grupos dentro do próprio painel, sem abrir o Manager separado.
-//
-// A Evolution é o segundo caminho de conexão do WhatsApp, ao lado do
-// wa-service (lib/wa-service.ts), que continua sendo o fallback. A
-// Evolution usa o Baileys por baixo, mas é um servidor pronto com
-// Manager próprio — e o QR dela é emitido pela API, então o painel
-// pode mostrar o QR aqui mesmo, na aba Conexões.
+// Cliente do serviço de conexão do WhatsApp — pareamento por QR Code
+// e envio para grupos dentro do próprio painel. É o caminho único
+// mostrado na interface (sem nome de fornecedor para o usuário); o
+// wa-service (lib/wa-service.ts) fica só como fallback silencioso
+// quando este serviço não está configurado.
 //
 // Autenticação: a Evolution aceita a chave global (AUTHENTICATION_API_KEY)
 // no header `apikey` em todos os endpoints. Para os endpoints da
@@ -179,18 +176,27 @@ export async function sendEvolutionTextToGroup(groupJid: string, text: string): 
   }, true);
 }
 
-export async function sendEvolutionVideoToGroup(groupJid: string, mediaUrl: string, caption: string): Promise<unknown> {
+export async function sendEvolutionMediaToGroup(
+  groupJid: string,
+  mediaUrl: string,
+  caption: string,
+  mediatype: 'video' | 'image',
+): Promise<unknown> {
   return evo(`/message/sendMedia/${instanceName()}`, {
     method: 'POST',
     body: JSON.stringify({
       number: groupJid,
-      mediatype: 'video',
-      mimetype: 'video/mp4',
+      mediatype,
+      mimetype: mediatype === 'video' ? 'video/mp4' : 'image/jpeg',
       media: mediaUrl,
       caption,
-      fileName: 'reel.mp4',
+      fileName: mediatype === 'video' ? 'reel.mp4' : 'foto.jpg',
     }),
   }, true);
+}
+
+export async function sendEvolutionVideoToGroup(groupJid: string, mediaUrl: string, caption: string): Promise<unknown> {
+  return sendEvolutionMediaToGroup(groupJid, mediaUrl, caption, 'video');
 }
 
 export async function logoutEvolution(): Promise<void> {
@@ -201,12 +207,12 @@ export function evolutionErrorMessage(e: unknown): string {
   if (e instanceof EvolutionError) {
     switch (e.message) {
       case 'EVOLUTION_NOT_CONFIGURED':
-        return 'A Evolution ainda não está configurada no painel. Configure EVOLUTION_API_URL e EVOLUTION_API_KEY na Vercel.';
+        return 'A conexão do WhatsApp ainda não está pronta. Tente de novo em alguns instantes.';
       case 'INSTANCE_NOT_FOUND':
-        return 'A instância da Evolution ainda não foi criada. Toque em "Criar instância".';
+        return 'A conexão do WhatsApp ainda não foi preparada. Toque em "Gerar QR Code" de novo.';
       default:
-        return e.message.startsWith('Evolution') ? 'Não consegui falar com a Evolution agora. Confira se ela está no ar e tente de novo.' : e.message;
+        return 'Não consegui falar com o WhatsApp agora. Tente de novo em alguns instantes.';
     }
   }
-  return 'Não consegui falar com a Evolution agora. Tente de novo.';
+  return 'Não consegui falar com o WhatsApp agora. Tente de novo.';
 }

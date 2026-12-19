@@ -3,13 +3,14 @@ import { createInstance, evolutionConfigured, evolutionErrorMessage } from '@/li
 
 export const dynamic = 'force-dynamic';
 
-// Cria a instância da Evolution ("samuel") quando o Samuel toca em
-// "Criar instância" no painel. Se ela já existir, devolve
-// alreadyExists sem criar outra. Sem configuração, erro limpo.
+// Prepara a sessão de conexão do WhatsApp. Se ela já existir,
+// devolve alreadyExists sem criar outra. Sem configuração, erro
+// limpo. A interface não chama isto diretamente: o botão de QR já
+// prepara tudo sozinho.
 export async function POST() {
   if (!evolutionConfigured()) {
     return NextResponse.json(
-      { error: 'A Evolution ainda não está configurada no painel. Configure EVOLUTION_API_URL e EVOLUTION_API_KEY na Vercel.' },
+      { error: 'A conexão do WhatsApp ainda não está pronta. Tente de novo em alguns instantes.' },
       { status: 503 },
     );
   }
@@ -19,10 +20,10 @@ export async function POST() {
       instance: 'samuel',
       created: result.created,
       alreadyExists: result.alreadyExists,
-      message: result.alreadyExists ? 'A instância já existe — pode gerar o QR Code.' : 'Instância criada. Agora gere o QR Code.',
+      message: result.alreadyExists ? 'Tudo pronto — pode gerar o QR Code.' : 'Tudo pronto. Agora gere o QR Code.',
     });
   } catch (e) {
-    console.error('[evolution] criar instância falhou:', e instanceof Error ? e.message : String(e));
+    console.error('[whatsapp] preparar conexão falhou:', e instanceof Error ? e.message : String(e));
     return NextResponse.json({ error: evolutionErrorMessage(e) }, { status: 502 });
   }
 }

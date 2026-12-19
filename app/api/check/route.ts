@@ -8,7 +8,7 @@ import {
   instagramSessionMode,
   type ResolveAttempt,
 } from '@/lib/instagram';
-import { sendVideosToGroups } from '@/lib/wa-service';
+import { refreshWhatsappStatus, sendVideosToGroups } from '@/lib/whatsapp-channel';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -52,6 +52,9 @@ export async function GET(req: Request) {
   }
   const startedAt = Date.now();
   const db = await loadDb();
+  // Estado real do WhatsApp: agendamento e postagem automática só
+  // rodam com a conexão de verdade aberta, não com status atrasado.
+  await refreshWhatsappStatus(db);
   db.settings.lastCheckAt = new Date().toISOString();
   const enabledProfiles = db.profiles.filter((p) => p.enabled);
 

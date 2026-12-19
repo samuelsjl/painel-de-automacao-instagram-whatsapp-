@@ -191,36 +191,17 @@ export default function Page() {
   const [profile, setProfile] = useState('');
   const [group, setGroup] = useState('');
   const [igUser, setIgUser] = useState('');
-  const [phone, setPhone] = useState('88994093255');
-  const [pairMethod, setPairMethod] = useState<'phone' | 'qr' | 'evo'>('phone');
-  // Estado do pareamento por código: nunca fica travado em "Gerando…".
-  const [pairGenerating, setPairGenerating] = useState(false);
-  const [pairCode, setPairCode] = useState<string | null>(null);
-  const [codeCopied, setCodeCopied] = useState(false);
-  const [pairExpiresAt, setPairExpiresAt] = useState<string | null>(null);
-  const [pairError, setPairError] = useState('');
-  // Estado do pareamento por QR Code: a imagem vem do wa-service
-  // (GET /qr) e gira a cada ~20-60 s, por isso o painel atualiza.
+  // Conexão do WhatsApp: um fluxo só, por QR Code. A imagem gira
+  // a cada ~20-60 s, por isso o painel atualiza sozinho.
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [qrUpdatedAt, setQrUpdatedAt] = useState<string | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrError, setQrError] = useState('');
-  // Estado do pareamento por QR Code da Evolution: o QR vem da API
-  // da Evolution (GET /instance/connect/samuel) e aparece aqui
-  // mesmo, sem abrir o Manager separado. A Evolution é o segundo
-  // caminho de conexão; o wa-service continua como fallback.
-  const [evoQrUrl, setEvoQrUrl] = useState<string | null>(null);
-  const [evoQrUpdatedAt, setEvoQrUpdatedAt] = useState<string | null>(null);
-  const [evoQrLoading, setEvoQrLoading] = useState(false);
-  const [evoQrError, setEvoQrError] = useState('');
-  const [evoStatus, setEvoStatus] = useState<{ configured: boolean; instance: string; instanceExists: boolean | null; state: string; connected: boolean } | null>(null);
+  const [waStatus, setWaStatus] = useState<{ configured: boolean; connected: boolean } | null>(null);
   const [contactSearch, setContactSearch] = useState('');
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [syncingContacts, setSyncingContacts] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
-  const pairRemaining = pairExpiresAt ? Math.max(0, Math.floor((new Date(pairExpiresAt).getTime() - now) / 1000)) : null;
-  const pairExpired = pairCode !== null && pairRemaining === 0;
   const [selected, setSelected] = useState<number[]>([]);
   const [schedGroups, setSchedGroups] = useState<number[]>([]);
   const [schedTimes, setSchedTimes] = useState('');
@@ -245,94 +226,49 @@ export default function Page() {
 
   useEffect(() => { load(); }, [load]);
 
-  // Relógio da contagem regressiva do código (1 s).
-  useEffect(() => {
-    if (!pairExpiresAt) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [pairExpiresAt]);
-
-  // Enquanto aguarda pareamento, atualiza o painel a cada 5 s: o
-  // servidor marca "conectado" sozinho quando o código é digitado.
+  // Enquanto aguarda conexão, atualiza o painel a cada 5 s: o
+  // servidor marca "conectado" sozinho quando o QR é escaneado.
   useEffect(() => {
     if (dash?.settings.whatsappStatus !== 'aguardando_pareamento') return;
     const t = setInterval(() => { void load(); }, 5000);
     return () => clearInterval(t);
   }, [dash?.settings.whatsappStatus, load]);
 
-  // Se o código já existir no banco (ex.: gerado e a página recarregou),
-  // mostra ele com a contagem regressiva.
+  // Estado real da conexão ao abrir a aba Conexões.
   useEffect(() => {
-    const s = dash?.settings;
-    if (s?.whatsappPhoneCode && s.whatsappPhoneCodeExpiresAt) {
-      setPairCode(s.whatsappPhoneCode);
-      setPairExpiresAt(s.whatsappPhoneCodeExpiresAt);
-    }
-  }, [dash?.settings.whatsappPhoneCode, dash?.settings.whatsappPhoneCodeExpiresAt]);
+    if (tab !== 'conexoes') return;
+    void (async () => {
+      try {
+        const r = await api('/api/evolution/status');
+        setWaStatus({ configured: Boolean(r.configured), connected: Boolean(r.connected) });
+        if (r.connected) await load();
+      } catch { setWaStatus(null); }
+    })();
+  }, [tab, load]);
 
-  // Se o QR já existir no banco (ex.: gerado e a página recarregou),
-  // mostra ele.
+  // Enquanto o QR estiver na tela e aguardando conexão, busca um
+  // QR novo a cada 10 s (o QR expira em menos de 1 minuto).
   useEffect(() => {
-    const s = dash?.settings;
-    if (s?.whatsappQrUrl) {
-      setQrUrl(s.whatsappQrUrl);
-      setQrUpdatedAt(s.whatsappQrAt ?? null);
-    } else if (s && s.whatsappStatus === 'conectado') {
-      setQrUrl(null);
-      setQrUpdatedAt(null);
-    }
-  }, [dash?.settings.whatsappQrUrl, dash?.settings.whatsappQrAt, dash?.settings.whatsappStatus]);
-
-  // Enquanto o QR estiver na tela e aguardando pareamento, busca um
-  // QR novo a cada 10 s (o QR do WhatsApp expira em menos de 1 min).
-  useEffect(() => {
-    if (tab !== 'conexoes' || pairMethod !== 'qr') return;
-    if (dash?.settings.whatsappStatus !== 'aguardando_pareamento') return;
+    if (tab !== 'conexoes') return;
+    if (dash?.settings.whatsappStatus === 'conectado') return;
     if (!qrUrl) return;
     const t = setInterval(async () => {
       try {
-        const r = await api('/api/whatsapp/qr');
+        const r = await api('/api/evolution/qr');
+        if (r.status === 'conectado' || r.connected) {
+          setWaStatus((s) => (s ? { ...s, connected: true } : s));
+          setQrUrl(null);
+          await load();
+          return;
+        }
         if (r.qrUrl && r.qrUrl !== qrUrl) {
           setQrUrl(r.qrUrl);
           setQrUpdatedAt(r.updatedAt ?? null);
         }
-        if (r.status === 'conectado') await load();
-      } catch { /* 404 = sem QR novo ainda; tenta de novo no próximo ciclo */ }
+      } catch { /* sem QR novo ainda; tenta de novo no próximo ciclo */ }
     }, 10_000);
     return () => clearInterval(t);
-  }, [tab, pairMethod, dash?.settings.whatsappStatus, qrUrl, load]);
-
-  // Estado da instância da Evolution quando a opção dela é aberta.
-  useEffect(() => {
-    if (tab !== 'conexoes' || pairMethod !== 'evo') return;
-    void (async () => {
-      try {
-        const r = await api('/api/evolution/status');
-        setEvoStatus(r);
-        if (r.connected) await load();
-      } catch { setEvoStatus(null); }
-    })();
-  }, [tab, pairMethod, load]);
-
-  // Enquanto o QR da Evolution estiver na tela e aguardando
-  // pareamento, busca um QR novo a cada 10 s (o QR expira em
-  // menos de 1 minuto).
-  useEffect(() => {
-    if (tab !== 'conexoes' || pairMethod !== 'evo') return;
-    if (dash?.settings.whatsappStatus === 'conectado') return;
-    if (!evoQrUrl) return;
-    const t = setInterval(async () => {
-      try {
-        const r = await api('/api/evolution/qr');
-        if (r.status === 'conectado') { setEvoStatus((s) => (s ? { ...s, connected: true, state: 'open' } : s)); await load(); return; }
-        if (r.qrUrl && r.qrUrl !== evoQrUrl) {
-          setEvoQrUrl(r.qrUrl);
-          setEvoQrUpdatedAt(r.updatedAt ?? null);
-        }
-      } catch { /* 404 = sem QR novo ainda; tenta de novo no próximo ciclo */ }
-    }, 10_000);
-    return () => clearInterval(t);
-  }, [tab, pairMethod, dash?.settings.whatsappStatus, evoQrUrl, load]);
+  }, [tab, dash?.settings.whatsappStatus, qrUrl, load]);
 
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     setErr(''); setMsg('');
@@ -340,137 +276,11 @@ export default function Page() {
     catch (e) { setErr(e instanceof Error ? e.message : 'Erro.'); }
   };
 
-  // Pré-aquece o pareamento ao abrir a aba Conexões: o socket do
-  // WhatsApp é aberto em segundo plano (sem travar a tela) para o
-  // código sair em poucos segundos quando o Samuel tocar em gerar.
-  const warmedRef = useRef(false);
-  useEffect(() => {
-    if (tab !== 'conexoes' || warmedRef.current) return;
-    if (dash?.settings.whatsappStatus === 'conectado') return;
-    warmedRef.current = true;
-    void fetch('/api/whatsapp/warm', { method: 'POST' }).catch(() => undefined);
-  }, [tab, dash?.settings.whatsappStatus]);
-
-  // Progresso real da geração: antes ficava só "Gerando…" sem dizer
-  // nada enquanto o servidor levava até 60 s (e morria no timeout).
-  const [pairProgress, setPairProgress] = useState('');
-  // Copia o código de pareamento para a área de transferência.
-  // Funciona no celular também: tenta a Clipboard API e, se ela
-  // não estiver disponível, usa o fallback com textarea + execCommand.
-  const copyPairCode = async () => {
-    if (!pairCode) return;
-    try {
-      await navigator.clipboard.writeText(pairCode);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = pairCode;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); } catch { /* ignora: o botão já avisa */ }
-      document.body.removeChild(ta);
-    }
-    setCodeCopied(true);
-    setTimeout(() => setCodeCopied(false), 2000);
-  };
-
-  const generateCode = async () => {
-    setPairGenerating(true);
-    setPairError('');
-    setCodeCopied(false);
-    setPairCode(null);
-    setPairExpiresAt(null);
-    setPairProgress('Conectando ao WhatsApp…');
-    setErr('');
-    setMsg('');
-    const progressTimer = setTimeout(() => setPairProgress('Pedindo o código ao WhatsApp…'), 4000);
-    const startedAt = Date.now();
-    try {
-      // Segurança: se o servidor travar, avisa em 55 s em vez de
-      // deixar "Gerando…" para sempre.
-      const ctrl = new AbortController();
-      const abortTimer = setTimeout(() => ctrl.abort(), 55_000);
-      let r: { status?: string; code?: string; expiresAt?: string; message?: string; generatedInMs?: number };
-      try {
-        const res = await fetch('/api/whatsapp/pairing', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ method: 'phone', phone }),
-          signal: ctrl.signal,
-        });
-        r = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error((r as { error?: string }).error || 'Erro na operação.');
-      } finally {
-        clearTimeout(abortTimer);
-      }
-      if (r.status === 'conectado') {
-        setMsg('WhatsApp já está pareado.');
-      } else if (r.code) {
-        setPairCode(r.code);
-        setPairExpiresAt(r.expiresAt ?? null);
-        const secs = Math.max(1, Math.round((r.generatedInMs ?? Date.now() - startedAt) / 1000));
-        setMsg(`Código gerado em ${secs}s — digite agora no WhatsApp do celular. Ele vale 1 minuto.`);
-      } else {
-        setMsg(r.message || 'Pareamento iniciado.');
-      }
-      await load();
-    } catch (e) {
-      setPairError(e instanceof Error && e.name === 'AbortError'
-        ? 'Demorou demais para gerar o código. Toque em "Tentar de novo".'
-        : (e instanceof Error ? e.message : 'Não consegui gerar o código. Tente de novo.'));
-    } finally {
-      clearTimeout(progressTimer);
-      setPairProgress('');
-      setPairGenerating(false);
-    }
-  };
-
+  // Gera o QR Code de conexão do WhatsApp (a sessão é preparada
+  // sozinha se ainda não existir).
   const generateQr = async () => {
     setQrLoading(true);
     setQrError('');
-    setErr('');
-    setMsg('');
-    try {
-      const ctrl = new AbortController();
-      const abortTimer = setTimeout(() => ctrl.abort(), 55_000);
-      let r: { status?: string; qrUrl?: string; updatedAt?: string; message?: string };
-      try {
-        const res = await fetch('/api/whatsapp/pairing', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ method: 'qr' }),
-          signal: ctrl.signal,
-        });
-        r = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error((r as { error?: string }).error || 'Erro na operação.');
-      } finally {
-        clearTimeout(abortTimer);
-      }
-      if (r.status === 'conectado') {
-        setMsg('WhatsApp já está pareado.');
-      } else if (r.qrUrl) {
-        setQrUrl(r.qrUrl);
-        setQrUpdatedAt(r.updatedAt ?? null);
-        setMsg(r.message || 'QR Code gerado — escaneie com o WhatsApp do celular.');
-      } else {
-        setMsg(r.message || 'Pareamento por QR iniciado.');
-      }
-      await load();
-    } catch (e) {
-      setQrError(e instanceof Error && e.name === 'AbortError'
-        ? 'Demorou demais para gerar o QR. Toque em "Gerar QR Code" de novo.'
-        : (e instanceof Error ? e.message : 'Não consegui gerar o QR. Tente de novo.'));
-    } finally {
-      setQrLoading(false);
-    }
-  };
-
-  // QR Code da Evolution dentro do painel: a imagem vem da API da
-  // Evolution (a instância é criada sozinha se ainda não existir).
-  const generateEvoQr = async () => {
-    setEvoQrLoading(true);
-    setEvoQrError('');
     setErr('');
     setMsg('');
     try {
@@ -485,36 +295,23 @@ export default function Page() {
         clearTimeout(abortTimer);
       }
       if (r.status === 'conectado' || r.connected) {
-        setMsg('WhatsApp já está pareado pela Evolution.');
-        setEvoStatus((s) => (s ? { ...s, connected: true, state: 'open' } : s));
+        setMsg('WhatsApp já está conectado.');
+        setWaStatus((s) => (s ? { ...s, connected: true } : s));
+        setQrUrl(null);
       } else if (r.qrUrl) {
-        setEvoQrUrl(r.qrUrl);
-        setEvoQrUpdatedAt(r.updatedAt ?? null);
-        setMsg(r.message || 'QR Code da Evolution gerado — escaneie com o WhatsApp do celular.');
+        setQrUrl(r.qrUrl);
+        setQrUpdatedAt(r.updatedAt ?? null);
+        setMsg(r.message || 'QR Code gerado — escaneie com o WhatsApp do celular.');
       } else {
-        setMsg(r.message || 'Pareamento por QR (Evolution) iniciado.');
+        setMsg(r.message || 'Conexão iniciada.');
       }
       await load();
     } catch (e) {
-      setEvoQrError(e instanceof Error && e.name === 'AbortError'
+      setQrError(e instanceof Error && e.name === 'AbortError'
         ? 'Demorou demais para gerar o QR. Toque em "Gerar QR Code" de novo.'
-        : (e instanceof Error ? e.message : 'Não consegui gerar o QR da Evolution. Tente de novo.'));
+        : (e instanceof Error ? e.message : 'Não consegui gerar o QR. Tente de novo.'));
     } finally {
-      setEvoQrLoading(false);
-    }
-  };
-
-  const createEvoInstance = async () => {
-    setEvoQrLoading(true);
-    setEvoQrError('');
-    try {
-      const r = await api('/api/evolution/instance', 'POST');
-      setMsg(r.message || 'Instância criada.');
-      setEvoStatus((s) => (s ? { ...s, instanceExists: true } : s));
-    } catch (e) {
-      setEvoQrError(e instanceof Error ? e.message : 'Não consegui criar a instância. Tente de novo.');
-    } finally {
-      setEvoQrLoading(false);
+      setQrLoading(false);
     }
   };
 
@@ -523,11 +320,11 @@ export default function Page() {
     setErr('');
     setMsg('');
     try {
-      const r = await api('/api/whatsapp/contacts/sync', 'POST');
-      setMsg(`Sincronizado: ${r.contactsFound} contato(s) em ${r.groupsFound} grupo(s) — ${r.addedContacts} novo(s) salvo(s), ${r.addedGroups} grupo(s) novo(s).`);
+      const r = await api('/api/groups/sync', 'POST');
+      setMsg(`Sincronizado: ${r.groupsFound} grupo(s) encontrado(s) — ${r.addedGroups} novo(s) cadastrado(s) como pausado(s). Ative os que quiser em Conteúdo.`);
       await load();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Não consegui sincronizar os contatos. Tente de novo.');
+      setErr(e instanceof Error ? e.message : 'Não consegui sincronizar os grupos. Tente de novo.');
     } finally {
       setSyncingContacts(false);
     }
@@ -647,7 +444,7 @@ export default function Page() {
         <p>
           <span className="badge ok">Instagram {s?.instagramConnected ? `conectado como @${s.instagramUsername}` : 'desconectado'}</span>{' '}
           <span className={s?.whatsappStatus === 'conectado' ? 'badge ok' : 'badge warn'}>
-            WhatsApp: {s?.whatsappStatus ?? '...'}
+            WhatsApp: {s?.whatsappStatus === 'conectado' ? 'conectado' : 'não conectado'}
           </span>{' '}
           <button
             className="btn ghost"
@@ -749,57 +546,13 @@ export default function Page() {
             </div>
           </div>
           <div className="panel">
-            <h2>WhatsApp <span className={s?.whatsappStatus === 'conectado' ? 'badge ok' : 'badge warn'}>{s?.whatsappStatus}</span></h2>
-            <p>Sem chave, sem API paga e sem sair do painel: o pareamento usa sua sessão do WhatsApp Web. <b>Não precisa de nenhuma chave.</b></p>
-            <div className="row">
-              <button className={pairMethod === 'phone' ? 'btn' : 'btn ghost'} onClick={() => setPairMethod('phone')}>Por código · só celular</button>
-              <button className={pairMethod === 'qr' ? 'btn' : 'btn ghost'} onClick={() => setPairMethod('qr')}>Por QR Code</button>
-              <button className={pairMethod === 'evo' ? 'btn' : 'btn ghost'} onClick={() => setPairMethod('evo')}>Por QR Code (Evolution)</button>
-            </div>
-            {pairMethod === 'phone' ? (
+            <h2>WhatsApp <span className={s?.whatsappStatus === 'conectado' ? 'badge ok' : 'badge warn'}>{s?.whatsappStatus === 'conectado' ? 'conectado' : 'não conectado'}</span></h2>
+            {s?.whatsappStatus === 'conectado' ? (
+              <p>WhatsApp conectado e pronto para postar nos grupos.</p>
+            ) : (
               <>
-                <p>Ideal pra quem está <b>só com o celular</b>: o painel gera um código de 8 caracteres aqui mesmo, na hora. Você digita esse código no seu WhatsApp em <i>Aparelhos conectados → Conectar um aparelho → Conectar com número de telefone</i>.</p>
-                <div className="row">
-                  <input type="text" placeholder="Seu número de WhatsApp (com DDD)" value={phone} onChange={(e) => setPhone(e.target.value)} />
-                  <button className="btn" onClick={generateCode} disabled={pairGenerating}>{pairGenerating ? 'Gerando…' : 'Gerar código'}</button>
-                </div>
-                {pairGenerating && <p className="muted">{pairProgress || 'Gerando seu código…'} Não feche o painel.</p>}
-                {pairError && (
-                  <div>
-                    <p style={{ color: '#ffb4b4' }}>{pairError}</p>
-                    <button className="btn" onClick={generateCode}>Tentar de novo</button>
-                  </div>
-                )}
-                {pairCode && !pairExpired && pairRemaining !== null && (
-                  <>
-                    <div className="code">{pairCode}</div>
-                    <div className="row" style={{ justifyContent: 'center' }}>
-                      <button className="btn" onClick={copyPairCode}>{codeCopied ? '✓ Código copiado' : 'Copiar código'}</button>
-                    </div>
-                    {codeCopied && <p style={{ textAlign: 'center', color: '#7ee2a8', fontWeight: 800 }}>Código copiado — cole no WhatsApp do celular.</p>}
-                    <p style={{ textAlign: 'center', fontWeight: 800 }}>
-                      Válido por {Math.floor(pairRemaining / 60)}:{String(pairRemaining % 60).padStart(2, '0')} — digite agora no WhatsApp do celular.
-                    </p>
-                    <p className="muted" style={{ textAlign: 'center' }}>
-                      Código gerado para o número {phone} — confira se é o número da conta do WhatsApp no celular. Se o WhatsApp disser que o número está errado, o código foi gerado para outra conta.
-                    </p>
-                    <p className="muted" style={{ textAlign: 'center' }}>Depois de digitar, toque em “Verificar conexão” abaixo para confirmar.</p>
-                  </>
-                )}
-                {pairExpired && (
-                  <div>
-                    <p style={{ color: '#ffb4b4' }}>O código expirou (vale cerca de 1 minuto). Gere outro e digite na hora.</p>
-                    <button className="btn" onClick={generateCode}>Gerar outro código</button>
-                  </div>
-                )}
-                {!pairGenerating && !pairError && !pairCode && (
-                  <p className="muted">Clique em “Gerar código” — o código aparece aqui mesmo, nesta tela, em alguns segundos.</p>
-                )}
-              </>
-            ) : pairMethod === 'qr' ? (
-              <>
-                <p>Escaneie o QR Code com o WhatsApp do celular em <i>Aparelhos conectados → Conectar um aparelho</i>.</p>
-                <p className="muted">O QR Code expira em menos de 1 minuto e gira sozinho — a imagem abaixo atualiza enquanto você aguarda. Se o WhatsApp Business recusou o código, o QR usa outro caminho de vinculação e pode funcionar.</p>
+                <p>Para conectar, gere o QR Code e escaneie com o WhatsApp do celular em <i>Aparelhos conectados → Conectar um aparelho</i>.</p>
+                <p className="muted">O QR Code expira em menos de 1 minuto e atualiza sozinho enquanto você aguarda.</p>
                 <div className="row">
                   <button className="btn" onClick={generateQr} disabled={qrLoading}>{qrLoading ? 'Gerando…' : 'Gerar QR Code'}</button>
                 </div>
@@ -818,60 +571,21 @@ export default function Page() {
                 )}
                 {!qrUrl && !qrLoading && !qrError && <p className="muted">Clique em “Gerar QR Code” — a imagem aparece aqui mesmo, nesta tela, em alguns segundos.</p>}
               </>
-            ) : (
-              <>
-                <p>Escaneie o QR Code da <b>Evolution</b> com o WhatsApp do celular em <i>Aparelhos conectados → Conectar um aparelho</i> — sem abrir o Manager separado, o QR aparece aqui mesmo.</p>
-                <p className="muted">
-                  {evoStatus?.connected
-                    ? 'WhatsApp conectado pela Evolution.'
-                    : evoStatus && !evoStatus.configured
-                      ? 'A Evolution ainda não está configurada no painel (faltam EVOLUTION_API_URL e EVOLUTION_API_KEY na Vercel). Enquanto isso, use o pareamento por código ou por QR Code do wa-service.'
-                      : evoStatus && evoStatus.instanceExists === false
-                        ? 'A instância "samuel" ainda não foi criada na Evolution.'
-                        : 'O QR Code expira em menos de 1 minuto e gira sozinho — a imagem abaixo atualiza enquanto você aguarda.'}
-                </p>
-                {evoStatus && !evoStatus.configured && (
-                  <p className="muted">Para ligar a Evolution, configure na Vercel: EVOLUTION_API_URL, EVOLUTION_API_KEY e EVOLUTION_INSTANCE.</p>
-                )}
-                {evoStatus && evoStatus.configured && evoStatus.instanceExists === false && (
-                  <div className="row">
-                    <button className="btn" onClick={createEvoInstance} disabled={evoQrLoading}>{evoQrLoading ? 'Criando…' : 'Criar instância "samuel"'}</button>
-                  </div>
-                )}
-                <div className="row">
-                  <button className="btn" onClick={generateEvoQr} disabled={evoQrLoading || (evoStatus != null && !evoStatus.configured)}>{evoQrLoading ? 'Gerando…' : 'Gerar QR Code (Evolution)'}</button>
-                </div>
-                {evoQrLoading && <p className="muted">Gerando o QR Code da Evolution… Não feche o painel.</p>}
-                {evoQrError && (
-                  <div>
-                    <p style={{ color: '#ffb4b4' }}>{evoQrError}</p>
-                    <button className="btn" onClick={generateEvoQr}>Tentar de novo</button>
-                  </div>
-                )}
-                {evoQrUrl && (
-                  <div style={{ textAlign: 'center', marginTop: 12 }}>
-                    <img src={evoQrUrl} alt="QR Code da Evolution" style={{ width: 280, maxWidth: '100%', background: '#fff', padding: 12, borderRadius: 16 }} />
-                    <p className="muted">QR gerado em {evoQrUpdatedAt ? new Date(evoQrUpdatedAt).toLocaleTimeString('pt-BR') : ''} — atualizando sozinho. Depois de escanear, toque em “Verificar conexão” abaixo.</p>
-                  </div>
-                )}
-                {!evoQrUrl && !evoQrLoading && !evoQrError && <p className="muted">Clique em “Gerar QR Code (Evolution)” — a imagem aparece aqui mesmo, nesta tela, em alguns segundos.</p>}
-              </>
             )}
             <div className="row">
               <button className="btn" onClick={verifyConnection}>Verificar conexão</button>
-              <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { whatsappStatus: 'desconectado' }), 'WhatsApp desconectado.')}>Desconectar WhatsApp</button>
+              <button className="btn ghost" onClick={() => run(() => api('/api/whatsapp/disconnect', 'POST'), 'WhatsApp desconectado.')}>Desconectar WhatsApp</button>
+              <button className="btn" onClick={syncContacts} disabled={syncingContacts || s?.whatsappStatus !== 'conectado'}>
+                {syncingContacts ? 'Sincronizando…' : '🔄 Sincronizar grupos'}
+              </button>
             </div>
-            <p className="muted">“Verificar conexão” confere de verdade se o WhatsApp aceitou o código — não marca como conectado sem confirmar.</p>
+            {s?.whatsappStatus !== 'conectado'
+              ? <p className="muted">Conecte o WhatsApp acima para sincronizar os grupos.</p>
+              : <p className="muted">Grupos novos da sincronização entram como pausados em Conteúdo — ative só os que você quer usar como destino de postagem.</p>}
           </div>
           <div className="panel">
             <h2>Contatos do WhatsApp <span className="badge">{dash.counts.contacts} salvo(s)</span></h2>
-            <p>Depois que o WhatsApp está conectado, dá pra salvar e ver os contatos dos grupos e os contatos do WhatsApp aqui no painel — nome e número, com busca e opção de remover. O WhatsApp Web não expõe a agenda do celular: os contatos sincronizados são os participantes dos seus grupos; contatos avulsos você cadastra à mão.</p>
-            <div className="row">
-              <button className="btn" onClick={syncContacts} disabled={syncingContacts || s?.whatsappStatus !== 'conectado'}>
-                {syncingContacts ? 'Sincronizando…' : '🔄 Sincronizar contatos dos grupos'}
-              </button>
-              {s?.whatsappStatus !== 'conectado' && <span className="muted">Conecte o WhatsApp acima para sincronizar os contatos dos grupos.</span>}
-            </div>
+            <p>Contatos salvos aqui no painel — nome e número, com busca e opção de remover. Contatos avulsos você cadastra à mão.</p>
             <div className="row">
               <input type="text" placeholder="Buscar por nome, número ou grupo" value={contactSearch} onChange={(e) => setContactSearch(e.target.value)} style={{ minWidth: 260 }} />
             </div>
@@ -897,14 +611,13 @@ export default function Page() {
                     <button className="btn ghost" onClick={() => removeContact(c.id)}>Remover</button>
                   </li>
                 ))}
-              {dash.contacts.length === 0 && <li className="item">Nenhum contato salvo ainda. Sincronize os contatos dos grupos ou cadastre um à mão.</li>}
+              {dash.contacts.length === 0 && <li className="item">Nenhum contato salvo ainda. Cadastre um à mão.</li>}
               {dash.contacts.length > 0 && dash.contacts.filter((c) => {
                 const q = contactSearch.trim().toLowerCase();
                 if (!q) return true;
                 return c.name.toLowerCase().includes(q) || c.phone.includes(q.replace(/\D/g, '')) || (c.groupName ?? '').toLowerCase().includes(q);
               }).length === 0 && <li className="item">Nenhum contato encontrado para essa busca.</li>}
             </ul>
-            <p className="muted">Grupos novos encontrados na sincronização entram como pausados em Conteúdo — ative só os que você quer usar como destino de postagem.</p>
           </div>
         </>
       )}

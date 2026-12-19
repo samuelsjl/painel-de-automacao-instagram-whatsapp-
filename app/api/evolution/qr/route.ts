@@ -12,18 +12,16 @@ import { loadDb, logActivity, saveDb } from '@/lib/db';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-// QR Code da Evolution dentro do próprio painel (aba Conexões →
-// "Por QR Code (Evolution)"), sem abrir o Manager separado.
-// A Evolution devolve a imagem pronta (data URL PNG); o painel
-// mostra ela e atualiza sozinha enquanto aguarda o escaneamento.
-//
-// Se a instância ainda não existir, ela é criada aqui (a pedido do
-// botão — não em segundo plano). Sem EVOLUTION_API_URL/KEY,
-// devolve 503 com erro limpo em vez de quebrar.
+// QR Code de conexão do WhatsApp dentro do próprio painel (aba
+// Conexões → "Gerar QR Code"). A imagem vem pronta (data URL PNG);
+// o painel mostra ela e atualiza sozinha enquanto aguarda o
+// escaneamento. Se a sessão ainda não existir, ela é preparada
+// aqui, a pedido do botão. Sem configuração, devolve 503 com
+// erro limpo em vez de quebrar.
 export async function GET() {
   if (!evolutionConfigured()) {
     return NextResponse.json(
-      { error: 'A Evolution ainda não está configurada no painel. Configure EVOLUTION_API_URL e EVOLUTION_API_KEY na Vercel.' },
+      { error: 'A conexão do WhatsApp ainda não está pronta. Tente de novo em alguns instantes.' },
       { status: 503 },
     );
   }
@@ -33,7 +31,7 @@ export async function GET() {
       const db = await loadDb();
       if (db.settings.whatsappStatus !== 'conectado') {
         db.settings.whatsappStatus = 'conectado';
-        logActivity(db, 'whatsapp', 'WhatsApp conectado pela Evolution e pronto para postar nos grupos.');
+        logActivity(db, 'whatsapp', 'WhatsApp conectado e pronto para postar nos grupos.');
         await saveDb(db);
       }
       return NextResponse.json({ status: 'conectado', connected: true, instance: status.instance });
@@ -41,12 +39,19 @@ export async function GET() {
     if (!status.instanceExists) {
       const created = await createInstance();
       if (!created.created && !created.alreadyExists) {
-        return NextResponse.json({ error: 'A instância da Evolution ainda não foi criada. Toque em "Criar instância".' }, { status: 404 });
+        return NextResponse.json({ error: 'A conexão do WhatsApp ainda não foi preparada. Toque em "Gerar QR Code" de novo.' }, { status: 404 });
       }
     }
     const { qrUrl } = await getEvolutionQr();
+    if (qrUrl) {
+      const db = await loadDb();
+      if (db.settings.whatsappStatus !== 'conectado' && db.settings.whatsappStatus !== 'aguardando_pareamento') {
+        db.settings.whatsappStatus = 'aguardando_pareamento';
+        await saveDb(db);
+      }
+    }
     if (!qrUrl) {
-      return NextResponse.json({ error: 'A Evolution ainda não emitiu o QR Code. Aguarde alguns segundos e toque em "Gerar QR Code" de novo.' }, { status: 404 });
+      return NextResponse.json({ error: 'O QR Code ainda não foi gerado. Aguarde alguns segundos e toque em "Gerar QR Code" de novo.' }, { status: 404 });
     }
     // Em segundo plano, observa a conexão: quando o Samuel escanear
     // o QR, marca "conectado" no painel sozinho.
@@ -59,7 +64,7 @@ export async function GET() {
             if (s?.connected) {
               const fresh = await loadDb();
               fresh.settings.whatsappStatus = 'conectado';
-              logActivity(fresh, 'whatsapp', 'WhatsApp pareado por QR Code (Evolution) e pronto para postar nos grupos.');
+              logActivity(fresh, 'whatsapp', 'WhatsApp conectado por QR Code e pronto para postar nos grupos.');
               await saveDb(fresh);
               return;
             }
@@ -79,7 +84,7 @@ export async function GET() {
       message: 'Escaneie o QR Code com o WhatsApp do celular em Aparelhos conectados → Conectar um aparelho.',
     });
   } catch (e) {
-    console.error('[evolution] QR falhou:', e instanceof Error ? e.message : String(e));
+    console.error('[whatsapp] QR falhou:', e instanceof Error ? e.message : String(e));
     return NextResponse.json({ error: evolutionErrorMessage(e) }, { status: 502 });
   }
 }
