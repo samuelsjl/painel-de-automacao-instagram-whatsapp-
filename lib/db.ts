@@ -65,6 +65,15 @@ export interface WaGroup {
   id: number;
   name: string;
   enabled: boolean;
+  // JID do grupo no WhatsApp (…@g.us), preenchido na sincronização.
+  // É ele que casa a mensagem recebida com o grupo cadastrado —
+  // o webhook não traz o nome do grupo. Null em cadastro manual
+  // ainda não sincronizado.
+  jid?: string | null;
+  // true = grupo de origem da captura automática: vídeo/foto que
+  // cair nele é postado sozinho nos grupos ativos (destino).
+  // DB antigo sem o campo: normalize() põe false.
+  captureFrom?: boolean;
   createdAt: string;
 }
 
@@ -277,7 +286,11 @@ function normalize(db: Partial<Db>): Db {
       customCaption: typeof db.settings?.customCaption === 'string' ? db.settings.customCaption : '',
     },
     profiles: db.profiles ?? [],
-    groups: db.groups ?? [],
+    groups: (db.groups ?? []).map((g) => ({
+      ...g,
+      jid: typeof g.jid === 'string' && g.jid ? g.jid : null,
+      captureFrom: g.captureFrom === true,
+    })),
     contacts: (db as Db).contacts ?? [],
     videos: db.videos ?? [],
     scheduledPosts: (db as Db).scheduledPosts ?? [],

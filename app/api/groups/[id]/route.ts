@@ -10,7 +10,14 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   const group = db.groups.find((g) => g.id === id);
   if (!group) return NextResponse.json({ error: 'Grupo não encontrado.' }, { status: 404 });
   if (typeof body.enabled === 'boolean') group.enabled = body.enabled;
-  logActivity(db, 'group', `Grupo "${group.name}" ${group.enabled ? 'ativado' : 'pausado'}.`);
+  if (typeof body.captureFrom === 'boolean') group.captureFrom = body.captureFrom;
+  logActivity(
+    db,
+    'group',
+    typeof body.captureFrom === 'boolean'
+      ? `Captura automática de vídeos do grupo "${group.name}" ${group.captureFrom ? 'ligada' : 'desligada'}.`
+      : `Grupo "${group.name}" ${group.enabled ? 'ativado' : 'pausado'}.`,
+  );
   await saveDb(db);
   return NextResponse.json(group);
 }

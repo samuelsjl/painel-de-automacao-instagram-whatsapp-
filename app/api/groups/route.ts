@@ -13,7 +13,7 @@ export async function POST(req: Request) {
   if (db.groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) {
     return NextResponse.json({ error: 'Esse grupo já está cadastrado.' }, { status: 409 });
   }
-  const group = { id: nextId(db.groups), name, enabled: true, createdAt: new Date().toISOString() };
+  const group = { id: nextId(db.groups), name, enabled: true, jid: null, captureFrom: false, createdAt: new Date().toISOString() };
   db.groups.push(group);
   logActivity(db, 'group', `Grupo "${name}" adicionado como destino.`);
   await saveDb(db);

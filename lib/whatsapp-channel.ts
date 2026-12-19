@@ -214,7 +214,7 @@ export async function syncWhatsappGroups(db: Db): Promise<SyncGroupsResult> {
     let addedGroups = 0;
     for (const g of groups) {
       if (!db.groups.some((x) => x.name.toLowerCase() === g.name.toLowerCase())) {
-        db.groups.push({ id: nextId(db.groups), name: g.name, enabled: false, createdAt: new Date().toISOString() });
+        db.groups.push({ id: nextId(db.groups), name: g.name, enabled: false, jid: null, captureFrom: false, createdAt: new Date().toISOString() });
         addedGroups++;
       }
     }
@@ -255,8 +255,18 @@ export async function syncWhatsappGroups(db: Db): Promise<SyncGroupsResult> {
   let addedGroups = 0;
   for (const g of groups) {
     const name = g.subject.trim();
-    if (!db.groups.some((x) => x.name.toLowerCase() === name.toLowerCase())) {
-      db.groups.push({ id: nextId(db.groups), name, enabled: false, createdAt: new Date().toISOString() });
+    // Casa pelo JID primeiro (nome pode mudar) e pelo nome depois;
+    // grupo existente ganha/atualiza o JID — é ele que a captura
+    // automática usa para reconhecer de qual grupo veio o vídeo —
+    // sem mexer no enabled/captureFrom escolhidos pelo dono.
+    const existing =
+      db.groups.find((x) => x.jid && x.jid === g.id) ??
+      db.groups.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      existing.jid = g.id;
+      existing.name = name;
+    } else {
+      db.groups.push({ id: nextId(db.groups), name, enabled: false, jid: g.id, captureFrom: false, createdAt: new Date().toISOString() });
       addedGroups++;
     }
   }

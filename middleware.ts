@@ -9,9 +9,14 @@ const PUBLIC_PATHS = ['/acesso', '/api/auth'];
 //   devolve só contagens e registra a verificação.
 // - POST /api/videos: alimentação do agente de verificação, que não tem
 //   cookie de navegador — só recebe novos conteúdos, não devolve nada.
+// - POST /api/whatsapp/incoming: webhook de mensagens recebidas
+//   (captura automática entre grupos), sem cookie — o próprio
+//   endpoint confere o segredo do webhook quando configurado e só
+//   age em grupo marcado como origem de captura.
 function isOpenApi(pathname: string, method: string): boolean {
   if (pathname === '/api/check') return true;
   if (pathname === '/api/videos' && method === 'POST') return true;
+  if (pathname === '/api/whatsapp/incoming' && method === 'POST') return true;
   return false;
 }
 

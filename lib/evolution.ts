@@ -314,6 +314,47 @@ export async function sendEvolutionVideoToGroup(groupJid: string, mediaUrl: stri
   return sendEvolutionMediaToGroup(groupJid, mediaUrl, caption, 'video');
 }
 
+// Liga o webhook de mensagens recebidas apontando para o painel
+// (captura automática de vídeos de um grupo para outro). base64:
+// true faz a mídia vir junto no payload, sem precisar baixar
+// depois. O segredo, quando configurado, vai num header que o
+// endpoint do painel confere antes de processar qualquer coisa.
+export async function setEvolutionWebhook(url: string, secret?: string): Promise<unknown> {
+  return evo(`/webhook/set/${instanceName()}`, {
+    method: 'POST',
+    body: JSON.stringify({
+      webhook: {
+        enabled: true,
+        url,
+        headers: secret ? { 'x-webhook-secret': secret } : {},
+        byEvents: false,
+        base64: true,
+        events: ['MESSAGES_UPSERT'],
+      },
+    }),
+  }, true);
+}
+
+// Baixa a mídia de uma mensagem recebida em base64 — caminho de
+// reserva quando o webhook não trouxe o arquivo junto.
+export async function getEvolutionMediaBase64(key: {
+  id: string;
+  remoteJid: string;
+  fromMe?: boolean;
+}): Promise<{ base64: string | null; mimetype: string | null }> {
+  const data = (await evo(`/chat/getBase64FromMediaMessage/${instanceName()}`, {
+    method: 'POST',
+    body: JSON.stringify({
+      message: { key: { id: key.id, remoteJid: key.remoteJid, fromMe: key.fromMe ?? false } },
+      convertToMp4: false,
+    }),
+  }, true)) as Record<string, unknown>;
+  return {
+    base64: typeof data.base64 === 'string' && data.base64 ? data.base64 : null,
+    mimetype: typeof data.mimetype === 'string' && data.mimetype ? data.mimetype : null,
+  };
+}
+
 export async function logoutEvolution(): Promise<void> {
   await evo(`/instance/logout/${instanceName()}`, { method: 'POST', body: '{}' }, true);
 }
