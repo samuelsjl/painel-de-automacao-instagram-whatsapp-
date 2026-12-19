@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import { loadDb, saveDb } from '@/lib/db';
-import { refreshWhatsappStatus, whatsappChannelConfigured } from '@/lib/whatsapp-channel';
+import { loadDb, logActivity, saveDb } from '@/lib/db';
+import { clearWhatsappGroups, refreshWhatsappStatus, whatsappChannelConfigured } from '@/lib/whatsapp-channel';
 import { checkWhatsAppConnection, clearWhatsAppAuth } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
@@ -38,6 +38,16 @@ export async function POST() {
       db.settings.whatsappPhoneCode = null;
       db.settings.whatsappPhoneCodeAt = null;
       db.settings.whatsappPhoneCodeExpiresAt = null;
+      // Sessão encerrada = grupos somem do painel, igual à
+      // desconexão manual. Conteúdos/perfis ficam.
+      const removedGroups = clearWhatsappGroups(db);
+      logActivity(
+        db,
+        'whatsapp',
+        removedGroups > 0
+          ? `Sessão do WhatsApp encerrada. ${removedGroups} grupo(s) removido(s) do painel.`
+          : 'Sessão do WhatsApp encerrada.',
+      );
       await saveDb(db);
       return NextResponse.json({
         connected: false,

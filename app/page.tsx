@@ -410,11 +410,30 @@ export default function Page() {
     }
   };
 
+  // Desconectar apaga também os grupos do painel (voltam só
+  // sincronizando depois de reconectar). Limpa seleções locais de
+  // grupo e recarrega os dados para a lista já aparecer vazia.
+  const disconnectWhatsapp = async () => {
+    setErr('');
+    setMsg('');
+    try {
+      const r = await api('/api/whatsapp/disconnect', 'POST');
+      setSchedGroups([]);
+      setWaStatus((s) => (s ? { ...s, connected: false } : s));
+      setQrUrl(null);
+      setMsg(r.message || 'WhatsApp desconectado. Os grupos foram removidos do painel.');
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Não consegui desconectar o WhatsApp. Tente de novo.');
+    }
+  };
+
   const verifyConnection = async () => {
     setErr('');
     setMsg('');
     try {
       const r = await api('/api/whatsapp/verify', 'POST');
+      if (r.status === 'desconectado') setSchedGroups([]);
       setMsg(r.message || (r.connected ? 'WhatsApp conectado.' : 'Ainda não pareado.'));
       await load();
     } catch (e) {
@@ -660,7 +679,7 @@ export default function Page() {
             )}
             <div className="row">
               <button className="btn" onClick={verifyConnection}>Verificar conexão</button>
-              <button className="btn ghost" onClick={() => run(() => api('/api/whatsapp/disconnect', 'POST'), 'WhatsApp desconectado.')}>Desconectar WhatsApp</button>
+              <button className="btn ghost" onClick={disconnectWhatsapp}>Desconectar WhatsApp</button>
               <button className="btn" onClick={syncContacts} disabled={syncingContacts || s?.whatsappStatus !== 'conectado'}>
                 {syncingContacts ? 'Sincronizando…' : '🔄 Sincronizar grupos'}
               </button>

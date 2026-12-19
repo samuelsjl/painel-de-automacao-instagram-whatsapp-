@@ -285,8 +285,19 @@ export async function syncWhatsappGroups(db: Db): Promise<SyncGroupsResult> {
   };
 }
 
-// Desconecta o WhatsApp de verdade (logout da sessão pareada) e
-// marca o painel como desconectado.
+// Apaga os grupos cadastrados do painel. Pedido do dono: ao
+// desconectar o WhatsApp, os grupos somem junto (eles voltam só
+// com uma nova sincronização depois de reconectar). Conteúdos,
+// perfis, contatos e agendamentos NÃO são apagados.
+// Devolve quantos grupos foram removidos.
+export function clearWhatsappGroups(db: Db): number {
+  const removed = db.groups.length;
+  db.groups = [];
+  return removed;
+}
+
+// Desconecta o WhatsApp de verdade (logout da sessão pareada),
+// marca o painel como desconectado e apaga os grupos cadastrados.
 export async function disconnectWhatsapp(db: Db): Promise<void> {
   if (evolutionConfigured()) {
     await logoutEvolution().catch(() => undefined);
@@ -299,7 +310,14 @@ export async function disconnectWhatsapp(db: Db): Promise<void> {
   db.settings.whatsappPhoneCode = null;
   db.settings.whatsappPhoneCodeAt = null;
   db.settings.whatsappPhoneCodeExpiresAt = null;
-  logActivity(db, 'whatsapp', 'WhatsApp desconectado pelo painel.');
+  const removedGroups = clearWhatsappGroups(db);
+  logActivity(
+    db,
+    'whatsapp',
+    removedGroups > 0
+      ? `WhatsApp desconectado pelo painel. ${removedGroups} grupo(s) removido(s) do painel.`
+      : 'WhatsApp desconectado pelo painel.',
+  );
 }
 
 export function whatsappErrorMessage(e: unknown): string {
