@@ -8,7 +8,7 @@ type Dash = {
   groups: { id: number; name: string; enabled: boolean }[];
   profiles: { id: number; username: string; enabled: boolean; includeReels: boolean; includeStories: boolean; includeVideoPosts: boolean }[];
   settings: {
-    automationEnabled: boolean; autoDownloadNew?: boolean; checkIntervalMinutes: number; instagramConnected: boolean;
+    automationEnabled: boolean; autoDownloadNew?: boolean; autoPostNew?: boolean; checkIntervalMinutes: number; instagramConnected: boolean;
     instagramUsername: string | null; lastCheckAt: string | null;
     whatsappPairingMethod: 'qr' | 'phone'; whatsappPhone: string | null;
     whatsappPhoneCode: string | null; whatsappPhoneCodeAt: string | null; whatsappPhoneCodeExpiresAt: string | null;
@@ -708,6 +708,13 @@ export default function Page() {
               </button>
             </div>
             <p className="muted">Automático: a verificação baixa sozinha os posts novos do perfil. Manual: os posts novos ficam aguardando você clicar em Baixar em cada card. Os conteúdos antigos são sempre manuais, pelo botão Baixar.</p>
+            <div className="row" style={{ alignItems: 'center', marginTop: 8 }}>
+              <b>Postar nos grupos automaticamente: {s?.autoPostNew !== false ? 'Ligado' : 'Desligado'}</b>
+              <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { autoPostNew: s?.autoPostNew === false }), 'Postagem automática nos grupos atualizada.')}>
+                {s?.autoPostNew !== false ? 'Desligar' : 'Ligar'}
+              </button>
+            </div>
+            <p className="muted">Ligado: post novo já baixado é enviado sozinho aos grupos ativados do WhatsApp, com a legenda e o link original. Desligado: fica na biblioteca aguardando você postar ou agendar. Conteúdo antigo nunca posta sozinho.</p>
             <h2>Atividades recentes</h2>
             {dash.activity.length > 0 && (
               <div className="row">

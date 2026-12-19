@@ -12,6 +12,7 @@ export async function PATCH(req: Request) {
   const s = db.settings;
   if (typeof body.automationEnabled === 'boolean') s.automationEnabled = body.automationEnabled;
   if (typeof body.autoDownloadNew === 'boolean') s.autoDownloadNew = body.autoDownloadNew;
+  if (typeof body.autoPostNew === 'boolean') s.autoPostNew = body.autoPostNew;
   if (typeof body.checkIntervalMinutes === 'number') {
     s.checkIntervalMinutes = Math.min(120, Math.max(15, Math.round(body.checkIntervalMinutes)));
   }

@@ -18,6 +18,10 @@ export const maxDuration = 60;
 // tem teto de duração; o restante fica para a próxima verificação.
 const DOWNLOAD_BATCH = 3;
 const DOWNLOAD_DEADLINE_MS = 35_000;
+// Postagens automáticas por verificação: lote pequeno pelo mesmo
+// motivo (cada envio ao WhatsApp pode levar segundos).
+const AUTO_POST_BATCH = 3;
+const AUTO_POST_DEADLINE_MS = 50_000;
 
 // Corte temporal do download: o dono decidiu em 2026-12-19 às 16:49
 // (America/Fortaleza) que só quer baixar o que o perfil AINDA VAI
@@ -166,12 +170,57 @@ export async function GET(req: Request) {
   }
   if (postedScheduled > 0) logActivity(db, 'schedule', `${postedScheduled} postagem(ns) agendada(s) enviada(s) na hora marcada.`);
   if (failedScheduled > 0) logActivity(db, 'schedule', `${failedScheduled} agendamento(s) falharam (WhatsApp desconectado ou grupo inativo).`);
+
+  // 3) Postagem automática: conteúdo futuro (depois do corte), de
+  //    perfil ativado, já baixado e ainda não postado vai sozinho
+  //    para os grupos ativados — inclusive o que foi baixado nesta
+  //    verificação e o que ficou de verificações anteriores (ex.:
+  //    WhatsApp estava desconectado). Conteúdo antigo NUNCA entra
+  //    aqui. Roda depois dos agendamentos para não duplicar envio
+  //    de um conteúdo que tinha agendamento vencido. DB antigo sem
+  //    o campo conta como ligado.
+  const autoPostNew = db.settings.autoPostNew !== false;
+  const enabledGroups = db.groups.filter((g) => g.enabled);
+  const autoPostCandidates = db.videos.filter((v) => {
+    if (v.status !== 'baixado' || !hasDownloadedMedia(v)) return false;
+    if (!enabledUsernames.has(normalizeUsername(v.sourceUsername))) return false;
+    const at = publishedAt(v);
+    return at !== null && at.getTime() > cutoff.getTime();
+  });
+  let autoPosted = 0;
+  let autoPostFailed = 0;
+  if (!paused && autoPostNew && db.settings.whatsappStatus === 'conectado' && enabledGroups.length > 0) {
+    for (const video of autoPostCandidates.slice(0, AUTO_POST_BATCH)) {
+      if (Date.now() - startedAt > AUTO_POST_DEADLINE_MS) break;
+      // Mesmo caminho do agendamento: legenda + link original são
+      // montados no envio. Só marca "postado" se ao menos um grupo
+      // recebeu; se falhar, continua "baixado" e tenta de novo na
+      // próxima verificação (sem virar erro definitivo).
+      let results: { ok: boolean }[] = [];
+      try {
+        results = await sendVideosToGroups(
+          [{ id: video.id, caption: video.caption, postUrl: video.postUrl, videoUrl: video.videoUrl, thumbnailUrl: video.thumbnailUrl }],
+          enabledGroups.map((g) => g.name),
+        );
+      } catch {
+        results = [];
+      }
+      if (results.some((r) => r.ok)) {
+        video.status = 'postado';
+        autoPosted++;
+      } else {
+        autoPostFailed++;
+      }
+    }
+  }
+  if (autoPosted > 0) logActivity(db, 'post', `Postagem automática: ${autoPosted} conteúdo(s) enviado(s) aos grupos do WhatsApp.`);
+  if (autoPostFailed > 0) logActivity(db, 'post', `Postagem automática falhou para ${autoPostFailed} conteúdo(s); eles continuam baixados e serão tentados na próxima verificação.`);
   logActivity(
     db,
     'check',
     paused
       ? 'Verificação pausada: automação desligada no painel. Nada foi baixado nem postado.'
-      : `Verificação automática: ${enabledProfiles.length} perfil(is) monitorado(s), ${downloaded} mídia(s) baixada(s), ${downloadRemaining} aguardando download (${skippedNoProfile} ignorado(s) por perfil não cadastrado/desativado, ${skippedOld} ignorado(s) por serem anteriores ao corte ${cutoff.toISOString()}${autoDownloadNew ? '' : `, ${waitingManual} post(s) novo(s) aguardando download manual`}).`,
+      : `Verificação automática: ${enabledProfiles.length} perfil(is) monitorado(s), ${downloaded} mídia(s) baixada(s), ${autoPosted} postado(s) automaticamente nos grupos, ${downloadRemaining} aguardando download (${skippedNoProfile} ignorado(s) por perfil não cadastrado/desativado, ${skippedOld} ignorado(s) por serem anteriores ao corte ${cutoff.toISOString()}${autoDownloadNew ? '' : `, ${waitingManual} post(s) novo(s) aguardando download manual`}).`,
   );
   await saveDb(db);
   const pending = db.videos.filter((v) => v.status === 'baixado' || v.status === 'na_fila');
@@ -184,6 +233,9 @@ export async function GET(req: Request) {
     skippedOld,
     autoDownloadNew,
     waitingManual,
+    autoPostNew,
+    autoPosted,
+    autoPostFailed,
     // newVideos = conteúdos que ganharam o arquivo nesta verificação.
     newVideos: downloaded,
     downloaded,
@@ -201,6 +253,8 @@ export async function GET(req: Request) {
       ? 'Automação desligada no painel: nada foi baixado nem postado. Ligue a automação e ative um perfil para começar.'
       : !autoDownloadNew && waitingManual > 0
         ? `${waitingManual} post(s) novo(s) aguardando download manual: use o botão Baixar de cada card, ou ligue "Baixar posts novos automaticamente" no painel.`
+        : autoPostCandidates.length > autoPosted && (!autoPostNew || db.settings.whatsappStatus !== 'conectado' || enabledGroups.length === 0)
+          ? `${autoPostCandidates.length - autoPosted} conteúdo(s) novo(s) já baixado(s) aguardando postagem: ${!autoPostNew ? 'a postagem automática está desligada no painel' : db.settings.whatsappStatus !== 'conectado' ? 'o WhatsApp não está conectado' : 'nenhum grupo está ativado no painel'}.`
         : downloadRemaining > 0
           ? `Ainda há conteúdos sem o arquivo de mídia. Só baixam os de perfis cadastrados e ativados publicados depois de ${cutoff.toISOString()}; o backlog antigo e os de outros perfis ficam parados (download manual pelo botão Baixar).`
           : 'Todos os conteúdos da biblioteca estão com a mídia baixada.',

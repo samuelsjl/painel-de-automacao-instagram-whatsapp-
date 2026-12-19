@@ -19,6 +19,10 @@ export interface Settings {
   // false = ficam aguardando o botão Baixar manual de cada card.
   // DB antigo sem o campo: normalize() preenche com o padrão (true).
   autoDownloadNew: boolean;
+  // Post futuro já baixado: true = verificação envia sozinha aos
+  // grupos ativados; false = fica aguardando postagem manual/agendada.
+  // DB antigo sem o campo: normalize() preenche com o padrão (true).
+  autoPostNew: boolean;
   checkIntervalMinutes: number;
   instagramConnected: boolean;
   instagramUsername: string | null;
@@ -168,6 +172,7 @@ export function seedDb(): Db {
     settings: {
       automationEnabled: true,
       autoDownloadNew: true,
+      autoPostNew: true,
       checkIntervalMinutes: 30,
       instagramConnected: true,
       instagramUsername: 'magaobombado',
