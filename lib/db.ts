@@ -15,6 +15,10 @@ export type VideoStatus = 'baixado' | 'na_fila' | 'postado' | 'erro';
 
 export interface Settings {
   automationEnabled: boolean;
+  // Posts futuros (depois do corte): true = verificação baixa sozinha;
+  // false = ficam aguardando o botão Baixar manual de cada card.
+  // DB antigo sem o campo: normalize() preenche com o padrão (true).
+  autoDownloadNew: boolean;
   checkIntervalMinutes: number;
   instagramConnected: boolean;
   instagramUsername: string | null;
@@ -163,6 +167,7 @@ export function seedDb(): Db {
   return {
     settings: {
       automationEnabled: true,
+      autoDownloadNew: true,
       checkIntervalMinutes: 30,
       instagramConnected: true,
       instagramUsername: 'magaobombado',

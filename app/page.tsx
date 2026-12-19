@@ -8,7 +8,7 @@ type Dash = {
   groups: { id: number; name: string; enabled: boolean }[];
   profiles: { id: number; username: string; enabled: boolean; includeReels: boolean; includeStories: boolean; includeVideoPosts: boolean }[];
   settings: {
-    automationEnabled: boolean; checkIntervalMinutes: number; instagramConnected: boolean;
+    automationEnabled: boolean; autoDownloadNew?: boolean; checkIntervalMinutes: number; instagramConnected: boolean;
     instagramUsername: string | null; lastCheckAt: string | null;
     whatsappPairingMethod: 'qr' | 'phone'; whatsappPhone: string | null;
     whatsappPhoneCode: string | null; whatsappPhoneCodeAt: string | null; whatsappPhoneCodeExpiresAt: string | null;
@@ -701,6 +701,13 @@ export default function Page() {
                 {s?.automationEnabled ? 'Pausar automação' : 'Ativar automação'}
               </button>
             </div>
+            <div className="row" style={{ alignItems: 'center', marginTop: 8 }}>
+              <b>Posts novos: {s?.autoDownloadNew !== false ? 'Automático' : 'Manual'}</b>
+              <button className="btn ghost" onClick={() => run(() => api('/api/settings', 'PATCH', { autoDownloadNew: s?.autoDownloadNew === false }), 'Modo de download dos posts novos atualizado.')}>
+                {s?.autoDownloadNew !== false ? 'Mudar para manual' : 'Mudar para automático'}
+              </button>
+            </div>
+            <p className="muted">Automático: a verificação baixa sozinha os posts novos do perfil. Manual: os posts novos ficam aguardando você clicar em Baixar em cada card. Os conteúdos antigos são sempre manuais, pelo botão Baixar.</p>
             <h2>Atividades recentes</h2>
             {dash.activity.length > 0 && (
               <div className="row">

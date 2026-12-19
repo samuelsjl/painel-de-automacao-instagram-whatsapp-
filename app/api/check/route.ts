@@ -79,6 +79,11 @@ export async function GET(req: Request) {
     return at !== null && at.getTime() > cutoff.getTime();
   });
   const skippedOld = doPerfil.length - elegiveis.length;
+  // Posts futuros: automático (verificação baixa sozinha) ou manual
+  // (aguardam o botão Baixar de cada card). DB antigo sem o campo
+  // conta como automático. Conteúdo antigo é sempre manual.
+  const autoDownloadNew = db.settings.autoDownloadNew !== false;
+  const waitingManual = autoDownloadNew ? 0 : elegiveis.length;
   let downloaded = 0;
   let downloadFailed = 0;
   let thumbnailsOnly = 0;
@@ -98,7 +103,7 @@ export async function GET(req: Request) {
     error: string | null;
     tries: ResolveAttempt[];
   }[] = [];
-  for (const video of paused ? [] : elegiveis.slice(0, DOWNLOAD_BATCH)) {
+  for (const video of paused || !autoDownloadNew ? [] : elegiveis.slice(0, DOWNLOAD_BATCH)) {
     if (Date.now() - startedAt > DOWNLOAD_DEADLINE_MS) break;
     const result = await ensureMediaForVideo(video);
     attempts.push({
@@ -166,7 +171,7 @@ export async function GET(req: Request) {
     'check',
     paused
       ? 'Verificação pausada: automação desligada no painel. Nada foi baixado nem postado.'
-      : `Verificação automática: ${enabledProfiles.length} perfil(is) monitorado(s), ${downloaded} mídia(s) baixada(s), ${downloadRemaining} aguardando download (${skippedNoProfile} ignorado(s) por perfil não cadastrado/desativado, ${skippedOld} ignorado(s) por serem anteriores ao corte ${cutoff.toISOString()}).`,
+      : `Verificação automática: ${enabledProfiles.length} perfil(is) monitorado(s), ${downloaded} mídia(s) baixada(s), ${downloadRemaining} aguardando download (${skippedNoProfile} ignorado(s) por perfil não cadastrado/desativado, ${skippedOld} ignorado(s) por serem anteriores ao corte ${cutoff.toISOString()}${autoDownloadNew ? '' : `, ${waitingManual} post(s) novo(s) aguardando download manual`}).`,
   );
   await saveDb(db);
   const pending = db.videos.filter((v) => v.status === 'baixado' || v.status === 'na_fila');
@@ -177,6 +182,8 @@ export async function GET(req: Request) {
     skippedNoProfile,
     downloadFromAt: cutoff.toISOString(),
     skippedOld,
+    autoDownloadNew,
+    waitingManual,
     // newVideos = conteúdos que ganharam o arquivo nesta verificação.
     newVideos: downloaded,
     downloaded,
@@ -192,9 +199,11 @@ export async function GET(req: Request) {
     failedScheduled,
     note: paused
       ? 'Automação desligada no painel: nada foi baixado nem postado. Ligue a automação e ative um perfil para começar.'
-      : downloadRemaining > 0
-        ? `Ainda há conteúdos sem o arquivo de mídia. Só baixam os de perfis cadastrados e ativados publicados depois de ${cutoff.toISOString()}; o backlog antigo e os de outros perfis ficam parados.`
-        : 'Todos os conteúdos da biblioteca estão com a mídia baixada.',
+      : !autoDownloadNew && waitingManual > 0
+        ? `${waitingManual} post(s) novo(s) aguardando download manual: use o botão Baixar de cada card, ou ligue "Baixar posts novos automaticamente" no painel.`
+        : downloadRemaining > 0
+          ? `Ainda há conteúdos sem o arquivo de mídia. Só baixam os de perfis cadastrados e ativados publicados depois de ${cutoff.toISOString()}; o backlog antigo e os de outros perfis ficam parados (download manual pelo botão Baixar).`
+          : 'Todos os conteúdos da biblioteca estão com a mídia baixada.',
   });
 }
 
