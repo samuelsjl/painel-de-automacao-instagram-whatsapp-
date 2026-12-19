@@ -8,7 +8,7 @@
 // da conta. Sem essa configuração, cai silenciosamente no
 // wa-service (lib/wa-service.ts) — a interface nunca mostra dois
 // caminhos nem nome de fornecedor.
-import type { Db } from './db';
+import type { CaptionMode, Db } from './db';
 import { logActivity, nextId } from './db';
 import {
   evolutionConfigured,
@@ -61,21 +61,102 @@ export async function refreshWhatsappStatus(db: Db): Promise<boolean> {
   }
 }
 
+// Configurações que montam a legenda dos posts pros grupos.
+// Os chamadores passam db.settings inteiro (ou só estes campos).
+export interface CaptionSettings {
+  postLink?: string;
+  captionMode?: CaptionMode;
+  customCaption?: string;
+}
+
+// Chamadas do modo automático, rotacionadas pelo id do vídeo para
+// não sair sempre o mesmo texto em todo post.
+const AUTO_CALLS = [
+  '🔥 Confere aí!',
+  '👀 Olha isso!',
+  '🚀 Saiu vídeo novo, dá o play!',
+  '💥 Esse tá bom demais, assiste aí!',
+  '🎬 Vídeo novo na área, confere!',
+  '😱 Você precisa ver isso!',
+];
+
+const AUTO_GENERIC = [
+  '🔥 Saiu vídeo novo, confere aí!',
+  '👀 Olha o vídeo novo que chegou!',
+  '🚀 Vídeo novo na área, dá o play!',
+  '💥 Chegou conteúdo novo, assiste aí!',
+  '🎬 Post novo pra você conferir!',
+  '😱 Saiu coisa nova, vem ver!',
+];
+
+function pick(list: string[], videoId: number): string {
+  return list[Math.abs(Math.trunc(videoId) || 0) % list.length];
+}
+
+// Limpa a descrição original para o modo automático: tira links,
+// hashtags e menções (o excesso que vem do Instagram), colapsa
+// espaços/linhas vazias e fica com a primeira linha com texto de
+// verdade, cortada num tamanho legível no WhatsApp.
+function cleanCaption(caption: string): string {
+  const withoutNoise = caption
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/#[\p{L}\p{N}_]+/gu, ' ')
+    .replace(/@[\p{L}\p{N}_.]+/gu, ' ');
+  const lines = withoutNoise
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => /[\p{L}\p{N}]/u.test(line));
+  let first = lines[0] ?? '';
+  // Remove pontuação/espaço sobrando no fim depois da limpeza.
+  first = first.replace(/[\s,;:\-–—|/\\]+$/u, '').trim();
+  if (first.length > 180) {
+    const cut = first.slice(0, 180);
+    const lastSpace = cut.lastIndexOf(' ');
+    first = `${(lastSpace > 80 ? cut.slice(0, lastSpace) : cut).trim()}…`;
+  }
+  return first;
+}
+
+// Descrição do post conforme o modo escolhido no painel (sem o
+// link — ele é anexado no envio, sempre no fim):
+// - 'original': texto do post, como veio;
+// - 'minha': texto fixo do dono; vazio, cai para o original;
+// - 'automatica': primeira linha limpa da descrição original +
+//   chamada chamativa rotacionada; sem descrição aproveitável,
+//   chamada genérica.
+export function buildCaption(video: VideoToSend, settings: CaptionSettings = {}): string {
+  const original = (video.caption ?? '').trim();
+  if (settings.captionMode === 'minha') {
+    return (settings.customCaption ?? '').trim() || original;
+  }
+  if (settings.captionMode === 'automatica') {
+    const base = cleanCaption(original);
+    return base ? `${base}\n\n${pick(AUTO_CALLS, video.id)}` : pick(AUTO_GENERIC, video.id);
+  }
+  return original;
+}
+
 // Envia vídeos (ou capa, ou só texto) aos grupos pelo nome
-// cadastrado no painel. A legenda é a descrição original + o link
-// do dono (settings.postLink) quando preenchido; vazio, mantém o
-// link original do post. Vale para post manual, agendado e
-// automático — todos passam por aqui. Resultado por vídeo×grupo,
-// mesmo formato do envio antigo.
+// cadastrado no painel. A legenda é a descrição no modo escolhido
+// (original, minha ou automática) + o link do dono
+// (settings.postLink) quando preenchido; vazio, mantém o link
+// original do post. Vale para post manual, agendado e automático
+// — todos passam por aqui. Resultado por vídeo×grupo, mesmo
+// formato do envio antigo.
 export async function sendVideosToGroups(
   videos: VideoToSend[],
   groupNames: string[],
-  postLink = '',
+  settings: CaptionSettings = {},
 ): Promise<SendResult[]> {
-  const link = postLink.trim();
+  const link = (settings.postLink ?? '').trim();
   if (!evolutionConfigured()) {
-    // Fallback monta a legenda com postUrl: troca pelo link do dono.
-    return sendViaWaService(link ? videos.map((v) => ({ ...v, postUrl: link })) : videos, groupNames);
+    // Fallback monta a legenda com caption + postUrl: entrega a
+    // descrição já no modo escolhido e o link do dono no lugar do
+    // original, para a legenda sair igual nos dois caminhos.
+    return sendViaWaService(
+      videos.map((v) => ({ ...v, caption: buildCaption(v, settings), postUrl: link || v.postUrl })),
+      groupNames,
+    );
   }
   const groups = await listEvolutionGroups();
   const jidByName = new Map<string, string>();
@@ -84,7 +165,9 @@ export async function sendVideosToGroups(
   }
   const results: SendResult[] = [];
   for (const video of videos) {
-    const text = `${video.caption ? `${video.caption}\n\n` : ''}${link || video.postUrl}`;
+    const description = buildCaption(video, settings);
+    const finalLink = link || video.postUrl;
+    const text = description ? (finalLink ? `${description}\n\n${finalLink}` : description) : finalLink;
     for (const name of groupNames) {
       const jid = jidByName.get(name.trim().toLowerCase());
       if (!jid) {

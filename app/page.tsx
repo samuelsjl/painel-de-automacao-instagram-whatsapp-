@@ -8,7 +8,8 @@ type Dash = {
   groups: { id: number; name: string; enabled: boolean }[];
   profiles: { id: number; username: string; enabled: boolean; includeReels: boolean; includeStories: boolean; includeVideoPosts: boolean }[];
   settings: {
-    automationEnabled: boolean; autoDownloadNew?: boolean; autoPostNew?: boolean; postLink?: string; checkIntervalMinutes: number; instagramConnected: boolean;
+    automationEnabled: boolean; autoDownloadNew?: boolean; autoPostNew?: boolean; postLink?: string;
+    captionMode?: 'original' | 'minha' | 'automatica'; customCaption?: string; checkIntervalMinutes: number; instagramConnected: boolean;
     instagramUsername: string | null; lastCheckAt: string | null;
     whatsappPairingMethod: 'qr' | 'phone'; whatsappPhone: string | null;
     whatsappPhoneCode: string | null; whatsappPhoneCodeAt: string | null; whatsappPhoneCodeExpiresAt: string | null;
@@ -212,6 +213,9 @@ export default function Page() {
   const [linkType, setLinkType] = useState<'video' | 'image'>('video');
   // null = ainda não editado: mostra o valor salvo que veio do painel.
   const [postLink, setPostLink] = useState<string | null>(null);
+  // null = ainda não editado: mostra o modo/texto salvos no painel.
+  const [captionMode, setCaptionMode] = useState<'original' | 'minha' | 'automatica' | null>(null);
+  const [customCaption, setCustomCaption] = useState<string | null>(null);
   // Som mudo por padrão em todos os cards (muted[id] !== false => mudo).
   const [muted, setMuted] = useState<Record<number, boolean>>({});
   const videoRefs = useRef(new Map<number, HTMLVideoElement | null>());
@@ -534,6 +538,48 @@ export default function Page() {
               </button>
             </div>
             <p className="muted">Esse link vai junto da descrição em todo post pros grupos (manual, agendado e automático). Deixe vazio para usar o link original do post.</p>
+            <div className="row" style={{ alignItems: 'center', marginTop: 8 }}>
+              <b>Descrição dos posts</b>
+              {([
+                ['original', 'Descrição original'],
+                ['minha', 'Minha descrição'],
+                ['automatica', 'Descrição automática'],
+              ] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  className={(captionMode ?? s?.captionMode ?? 'original') === mode ? 'btn' : 'btn ghost'}
+                  onClick={() => setCaptionMode(mode)}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                className="btn"
+                onClick={() => run(async () => {
+                  await api('/api/settings', 'PATCH', {
+                    captionMode: captionMode ?? s?.captionMode ?? 'original',
+                    customCaption: (customCaption ?? s?.customCaption ?? '').trim(),
+                  });
+                  setCaptionMode(null);
+                  setCustomCaption(null);
+                }, 'Descrição salva. Ela vale para todo post pros grupos.')}
+              >
+                Salvar
+              </button>
+            </div>
+            {(captionMode ?? s?.captionMode ?? 'original') === 'minha' && (
+              <div className="row" style={{ marginTop: 8 }}>
+                <textarea
+                  placeholder="Escreva aqui a sua descrição fixa…"
+                  value={customCaption ?? s?.customCaption ?? ''}
+                  onChange={(e) => setCustomCaption(e.target.value)}
+                  maxLength={1000}
+                  rows={3}
+                  style={{ flex: 1, minWidth: 220 }}
+                />
+              </div>
+            )}
+            <p className="muted">Original: vai o texto do post do Instagram. Minha: vai sempre o texto que você escrever aqui (se deixar vazio, usa o original). Automática: o painel monta uma descrição chamativa a partir do post, sem hashtags. Em todos os modos, o seu link vai no fim.</p>
             <h2>Atividades recentes</h2>
             {dash.activity.length > 0 && (
               <div className="row">

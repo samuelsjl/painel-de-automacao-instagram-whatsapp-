@@ -14,6 +14,10 @@ export async function PATCH(req: Request) {
   if (typeof body.autoDownloadNew === 'boolean') s.autoDownloadNew = body.autoDownloadNew;
   if (typeof body.autoPostNew === 'boolean') s.autoPostNew = body.autoPostNew;
   if (typeof body.postLink === 'string') s.postLink = body.postLink.trim().slice(0, 500);
+  if (body.captionMode === 'original' || body.captionMode === 'minha' || body.captionMode === 'automatica') {
+    s.captionMode = body.captionMode;
+  }
+  if (typeof body.customCaption === 'string') s.customCaption = body.customCaption.trim().slice(0, 1000);
   if (typeof body.checkIntervalMinutes === 'number') {
     s.checkIntervalMinutes = Math.min(120, Math.max(15, Math.round(body.checkIntervalMinutes)));
   }

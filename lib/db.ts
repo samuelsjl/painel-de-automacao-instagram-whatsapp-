@@ -11,6 +11,11 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 export type WhatsappStatus = 'desconectado' | 'aguardando_pareamento' | 'conectado';
+// Como a descrição que vai aos grupos é montada:
+// 'original' = texto do post; 'minha' = texto fixo do dono
+// (customCaption); 'automatica' = texto gerado pelo painel a
+// partir da descrição original, sem API externa.
+export type CaptionMode = 'original' | 'minha' | 'automatica';
 export type VideoStatus = 'baixado' | 'na_fila' | 'postado' | 'erro';
 
 export interface Settings {
@@ -27,6 +32,11 @@ export interface Settings {
   // grupos (substitui o link original do post). Vazio = usa o
   // link original. DB antigo sem o campo: normalize() põe ''.
   postLink: string;
+  // Modo da descrição dos posts pros grupos + texto fixo do modo
+  // 'minha'. DB antigo sem os campos: normalize() põe
+  // 'original' e ''.
+  captionMode: CaptionMode;
+  customCaption: string;
   checkIntervalMinutes: number;
   instagramConnected: boolean;
   instagramUsername: string | null;
@@ -178,6 +188,8 @@ export function seedDb(): Db {
       autoDownloadNew: true,
       autoPostNew: true,
       postLink: '',
+      captionMode: 'original',
+      customCaption: '',
       checkIntervalMinutes: 30,
       instagramConnected: true,
       instagramUsername: 'magaobombado',
@@ -258,6 +270,11 @@ function normalize(db: Partial<Db>): Db {
       ...seed.settings,
       ...(db.settings ?? {}),
       postLink: typeof db.settings?.postLink === 'string' ? db.settings.postLink : '',
+      captionMode:
+        db.settings?.captionMode === 'minha' || db.settings?.captionMode === 'automatica'
+          ? db.settings.captionMode
+          : 'original',
+      customCaption: typeof db.settings?.customCaption === 'string' ? db.settings.customCaption : '',
     },
     profiles: db.profiles ?? [],
     groups: db.groups ?? [],
