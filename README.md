@@ -157,3 +157,5 @@ npm install
 npm run dev
 npm run build
 ```
+
+<!-- Evolution configurada em producao (2026-12-19) -->
