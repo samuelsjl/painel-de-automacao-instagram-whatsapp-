@@ -20,25 +20,97 @@ type Dash = {
 };
 
 
-// Prévia real do vídeo: o Instagram não fornece URL direta de MP4 nem
-// miniatura para posts de terceiros, então a prévia usa o embed oficial
-// (instagram.com/p/<shortcode>/embed ou /reel/<shortcode>/embed), que
-// mostra a capa real e reproduz o vídeo dentro do painel, sem sair dele.
-// O player do embed é cross-origin: o som é controlado dentro dele
-// (ícone de alto-falante do próprio Instagram); o botão "Mudo/Com som"
-// do card controla o <video> nativo quando há videoUrl e, no embed,
-// apenas marca a preferência e orienta o usuário.
-function instagramShortcode(postUrl: string): string | null {
-  const m = postUrl.match(/\/(?:p|reel|reels)\/([A-Za-z0-9_-]+)/);
-  return m ? m[1] : null;
-}
+// Prévia do conteúdo com player próprio (sem embed do Instagram, que
+// aparecia quebrado nos cards): se o arquivo já foi baixado (videoUrl),
+// o <video> roda sozinho, mudo, em loop, só enquanto o card está
+// visível na tela (IntersectionObserver — a biblioteca tem dezenas de
+// itens e tocar todos de uma vez travaria a página). O botão de som no
+// card ativa/desativa o áudio só daquele vídeo. Sem videoUrl, mostra a
+// capa (thumbnailUrl) ou um placeholder simples.
 function isReelPost(postUrl: string): boolean {
   return /\/(?:reel|reels)\//.test(postUrl);
 }
-function instagramEmbedUrl(postUrl: string): string | null {
-  const code = instagramShortcode(postUrl);
-  if (!code) return null;
-  return `https://www.instagram.com/${isReelPost(postUrl) ? 'reel' : 'p'}/${code}/embed`;
+
+type VideoItem = Dash['videos'][number];
+
+function MediaPreview({
+  v,
+  muted,
+  onToggleSound,
+  registerVideo,
+}: {
+  v: VideoItem;
+  muted: boolean;
+  onToggleSound: () => void;
+  registerVideo: (id: number, el: HTMLVideoElement | null) => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Toca só quando o card está visível; pausa ao sair da tela.
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !v.videoUrl) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            el.play().catch(() => { /* autoplay pode ser recusado; o poster fica */ });
+          } else {
+            el.pause();
+          }
+        }
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [v.videoUrl]);
+
+  // React não aplica a prop `muted` de forma confiável depois do
+  // primeiro render; força a propriedade no elemento.
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.muted = muted;
+  }, [muted]);
+
+  if (v.videoUrl) {
+    return (
+      <>
+        <video
+          ref={(el) => { videoRef.current = el; registerVideo(v.id, el); }}
+          className="native"
+          src={v.videoUrl}
+          poster={v.thumbnailUrl ?? undefined}
+          autoPlay
+          muted={muted}
+          loop
+          playsInline
+          preload="metadata"
+          onClick={onToggleSound}
+        />
+        <button
+          type="button"
+          className="soundbtn"
+          onClick={onToggleSound}
+          aria-label={muted ? 'Ativar som deste vídeo' : 'Desativar som deste vídeo'}
+          title={muted ? 'Ativar som' : 'Desativar som'}
+        >
+          {muted ? '🔇' : '🔊'}
+        </button>
+      </>
+    );
+  }
+  if (v.thumbnailUrl) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img className="cover" src={v.thumbnailUrl} alt={`Capa do conteúdo de @${v.sourceUsername}`} loading="lazy" />;
+  }
+  return (
+    <div className="media-placeholder">
+      <span style={{ fontSize: 28 }}>{v.mediaType === 'image' ? '🖼' : '▶'}</span>
+      <b>@{v.sourceUsername}</b>
+      <span>{isReelPost(v.postUrl) ? 'Reel' : v.mediaType === 'image' ? 'Foto' : 'Vídeo'} aguardando download</span>
+      <a href={v.postUrl} target="_blank" rel="noreferrer">Ver no Instagram ↗</a>
+    </div>
+  );
 }
 
 const CSS = `
@@ -84,12 +156,14 @@ input[type=text],input[type=number]{background:#0e241d;border:1px solid rgba(255
 .media{position:relative;margin:12px 12px 0;border-radius:14px;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;aspect-ratio:4/5}
 .media.reel{aspect-ratio:9/16;max-height:520px;width:calc(100% - 24px);max-width:320px;margin-left:auto;margin-right:auto}
 .media.post{aspect-ratio:4/5}
-.media iframe.embed{width:100%;height:100%;border:0;display:block;background:#000}
-.media video.native{width:100%;height:100%;object-fit:cover;display:block;background:#000}
+.media video.native{width:100%;height:100%;object-fit:cover;display:block;background:#000;cursor:pointer}
+.media img.cover{width:100%;height:100%;object-fit:cover;display:block;background:#000}
 .media .type{position:absolute;top:8px;right:8px;background:rgba(0,0,0,.65);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;z-index:3}
 .media .check{position:absolute;top:8px;left:8px;width:22px;height:22px;accent-color:#25D366;z-index:3}
-.media .embed-fallback{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;padding:16px;text-align:center;background:linear-gradient(135deg,#833AB4,#E1306C 55%,#F77737);z-index:2}
-.media .embed-fallback a{color:#fff;font-weight:800}
+.media .soundbtn{position:absolute;bottom:10px;right:10px;width:42px;height:42px;border:none;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font-size:19px;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:3}
+.media .soundbtn:hover{background:rgba(0,0,0,.85)}
+.media .media-placeholder{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;padding:16px;text-align:center;background:linear-gradient(135deg,#833AB4,#E1306C 55%,#F77737);z-index:2}
+.media .media-placeholder a{color:#fff;font-weight:800}
 .soundhint{font-size:12px;opacity:.75;margin:6px 0 0}
 .feedbody{padding:12px}
 .feedbody .cap{font-size:14px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin:0 0 6px}
@@ -157,7 +231,6 @@ export default function Page() {
   const [linkType, setLinkType] = useState<'video' | 'image'>('video');
   // Som mudo por padrão em todos os cards (muted[id] !== false => mudo).
   const [muted, setMuted] = useState<Record<number, boolean>>({});
-  const [embedFailed, setEmbedFailed] = useState<Record<number, boolean>>({});
   const videoRefs = useRef(new Map<number, HTMLVideoElement | null>());
 
   const load = useCallback(async () => {
@@ -550,9 +623,18 @@ export default function Page() {
   const toggleSound = (v: Dash['videos'][number]) => {
     const isMuted = muted[v.id] !== false;
     const next = !isMuted;
-    setMuted((m) => ({ ...m, [v.id]: next }));
+    // Ativar o som de um vídeo mantém todos os outros mudos.
+    setMuted((m) => {
+      const all: Record<number, boolean> = {};
+      for (const id of Object.keys(m)) all[Number(id)] = true;
+      all[v.id] = next;
+      return all;
+    });
+    for (const [id, el] of videoRefs.current) {
+      if (el) el.muted = id === v.id ? next : true;
+    }
     const el = videoRefs.current.get(v.id);
-    if (el) el.muted = next;
+    if (el && !next) el.play().catch(() => { /* segue mudo se o navegador recusar */ });
   };
 
   const s = dash?.settings;
@@ -893,37 +975,12 @@ export default function Page() {
                             onChange={(e) => setSelected(e.target.checked ? [...selected, v.id] : selected.filter((id) => id !== v.id))}
                             aria-label="Selecionar conteúdo"
                           />
-                          {v.videoUrl ? (
-                            <video
-                              ref={(el) => { videoRefs.current.set(v.id, el); }}
-                              className="native"
-                              src={v.videoUrl}
-                              poster={v.thumbnailUrl ?? undefined}
-                              controls
-                              muted
-                              loop
-                              playsInline
-                              autoPlay
-                              preload="metadata"
-                            />
-                          ) : instagramEmbedUrl(v.postUrl) && !embedFailed[v.id] ? (
-                            <iframe
-                              className="embed"
-                              title={`Prévia do Instagram de @${v.sourceUsername}`}
-                              src={instagramEmbedUrl(v.postUrl)!}
-                              loading="lazy"
-                              scrolling="no"
-                              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-                              allowFullScreen
-                              onError={() => setEmbedFailed((f) => ({ ...f, [v.id]: true }))}
-                            />
-                          ) : (
-                            <div className="embed-fallback">
-                              <span style={{ fontSize: 28 }}>▶</span>
-                              <span>Não foi possível carregar a prévia aqui.</span>
-                              <a href={v.postUrl} target="_blank" rel="noreferrer">Assistir no Instagram ↗</a>
-                            </div>
-                          )}
+                          <MediaPreview
+                            v={v}
+                            muted={muted[v.id] !== false}
+                            onToggleSound={() => toggleSound(v)}
+                            registerVideo={(id, el) => { videoRefs.current.set(id, el); }}
+                          />
                           <span className="type">{isReelPost(v.postUrl) ? 'REEL' : 'POST'} · {v.mediaType === 'image' ? 'PNG' : 'MP4'}</span>
                         </div>
                         <div className="feedbody">
@@ -931,13 +988,13 @@ export default function Page() {
                           <small>❤️ {v.likes ?? '—'} · 💬 {v.comments ?? '—'} · status: {v.status}</small>
                           <small><a href={v.postUrl} target="_blank" rel="noreferrer">Abrir no Instagram ↗</a></small>
                           <div className="feedactions">
-                            <button className="btn ghost" onClick={() => toggleSound(v)}>{muted[v.id] !== false ? '🔇 Mudo' : '🔊 Com som'}</button>
+                            {v.videoUrl && <button className="btn ghost" onClick={() => toggleSound(v)}>{muted[v.id] !== false ? '🔇 Ativar som' : '🔊 Desativar som'}</button>}
                             <button className="btn" onClick={() => downloadVideo(v)}>⬇ Baixar</button>
                             <button className="btn ghost" onClick={() => postNow([v.id])}>Postar agora</button>
                           </div>
                           {v.videoUrl
-                            ? <small className="soundhint">{muted[v.id] !== false ? 'Vídeo mudo por padrão — toque em “Mudo” para ouvir.' : 'Som ativado.'}</small>
-                            : <small className="soundhint">{muted[v.id] !== false ? 'Vídeo mudo por padrão — toque no play do vídeo e no alto-falante do player do Instagram para ouvir.' : 'Para ouvir, toque no alto-falante do player do Instagram dentro da prévia.'}</small>}
+                            ? <small className="soundhint">{muted[v.id] !== false ? 'Vídeo rodando mudo — toque no alto-falante do vídeo para ouvir.' : 'Som ativado neste vídeo.'}</small>
+                            : <small className="soundhint">Ainda sem o arquivo baixado — mostrando {v.thumbnailUrl ? 'a capa' : 'a prévia'} do conteúdo.</small>}
                         </div>
                       </article>
                     ))}
