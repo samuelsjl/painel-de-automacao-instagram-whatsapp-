@@ -23,6 +23,10 @@ export interface Settings {
   // grupos ativados; false = fica aguardando postagem manual/agendada.
   // DB antigo sem o campo: normalize() preenche com o padrão (true).
   autoPostNew: boolean;
+  // Link do dono que vai junto da descrição em todo post pros
+  // grupos (substitui o link original do post). Vazio = usa o
+  // link original. DB antigo sem o campo: normalize() põe ''.
+  postLink: string;
   checkIntervalMinutes: number;
   instagramConnected: boolean;
   instagramUsername: string | null;
@@ -173,6 +177,7 @@ export function seedDb(): Db {
       automationEnabled: true,
       autoDownloadNew: true,
       autoPostNew: true,
+      postLink: '',
       checkIntervalMinutes: 30,
       instagramConnected: true,
       instagramUsername: 'magaobombado',
@@ -249,7 +254,11 @@ function normalize(db: Partial<Db>): Db {
   return {
     ...seed,
     ...db,
-    settings: { ...seed.settings, ...(db.settings ?? {}) },
+    settings: {
+      ...seed.settings,
+      ...(db.settings ?? {}),
+      postLink: typeof db.settings?.postLink === 'string' ? db.settings.postLink : '',
+    },
     profiles: db.profiles ?? [],
     groups: db.groups ?? [],
     contacts: (db as Db).contacts ?? [],

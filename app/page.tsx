@@ -8,7 +8,7 @@ type Dash = {
   groups: { id: number; name: string; enabled: boolean }[];
   profiles: { id: number; username: string; enabled: boolean; includeReels: boolean; includeStories: boolean; includeVideoPosts: boolean }[];
   settings: {
-    automationEnabled: boolean; autoDownloadNew?: boolean; autoPostNew?: boolean; checkIntervalMinutes: number; instagramConnected: boolean;
+    automationEnabled: boolean; autoDownloadNew?: boolean; autoPostNew?: boolean; postLink?: string; checkIntervalMinutes: number; instagramConnected: boolean;
     instagramUsername: string | null; lastCheckAt: string | null;
     whatsappPairingMethod: 'qr' | 'phone'; whatsappPhone: string | null;
     whatsappPhoneCode: string | null; whatsappPhoneCodeAt: string | null; whatsappPhoneCodeExpiresAt: string | null;
@@ -210,6 +210,8 @@ export default function Page() {
   const [linkCaption, setLinkCaption] = useState('');
   const [linkMedia, setLinkMedia] = useState('');
   const [linkType, setLinkType] = useState<'video' | 'image'>('video');
+  // null = ainda não editado: mostra o valor salvo que veio do painel.
+  const [postLink, setPostLink] = useState<string | null>(null);
   // Som mudo por padrão em todos os cards (muted[id] !== false => mudo).
   const [muted, setMuted] = useState<Record<number, boolean>>({});
   const videoRefs = useRef(new Map<number, HTMLVideoElement | null>());
@@ -511,7 +513,27 @@ export default function Page() {
                 {s?.autoPostNew !== false ? 'Desligar' : 'Ligar'}
               </button>
             </div>
-            <p className="muted">Ligado: post novo já baixado é enviado sozinho aos grupos ativados do WhatsApp, com a legenda e o link original. Desligado: fica na biblioteca aguardando você postar ou agendar. Conteúdo antigo nunca posta sozinho.</p>
+            <p className="muted">Ligado: post novo já baixado é enviado sozinho aos grupos ativados do WhatsApp, com a descrição e o seu link. Desligado: fica na biblioteca aguardando você postar ou agendar. Conteúdo antigo nunca posta sozinho.</p>
+            <div className="row" style={{ alignItems: 'center', marginTop: 8 }}>
+              <b>Meu link</b>
+              <input
+                type="url"
+                placeholder="https://seu-link-aqui"
+                value={postLink ?? s?.postLink ?? ''}
+                onChange={(e) => setPostLink(e.target.value)}
+                style={{ flex: 1, minWidth: 220 }}
+              />
+              <button
+                className="btn"
+                onClick={() => run(async () => {
+                  await api('/api/settings', 'PATCH', { postLink: (postLink ?? s?.postLink ?? '').trim() });
+                  setPostLink(null);
+                }, 'Link salvo. Ele vai junto da descrição em todo post pros grupos.')}
+              >
+                Salvar
+              </button>
+            </div>
+            <p className="muted">Esse link vai junto da descrição em todo post pros grupos (manual, agendado e automático). Deixe vazio para usar o link original do post.</p>
             <h2>Atividades recentes</h2>
             {dash.activity.length > 0 && (
               <div className="row">

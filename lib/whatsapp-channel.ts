@@ -61,11 +61,22 @@ export async function refreshWhatsappStatus(db: Db): Promise<boolean> {
   }
 }
 
-// Envia vídeos (ou capa, ou só texto) com legenda + link original
-// aos grupos pelo nome cadastrado no painel. Resultado por
-// vídeo×grupo, mesmo formato do envio antigo.
-export async function sendVideosToGroups(videos: VideoToSend[], groupNames: string[]): Promise<SendResult[]> {
-  if (!evolutionConfigured()) return sendViaWaService(videos, groupNames);
+// Envia vídeos (ou capa, ou só texto) aos grupos pelo nome
+// cadastrado no painel. A legenda é a descrição original + o link
+// do dono (settings.postLink) quando preenchido; vazio, mantém o
+// link original do post. Vale para post manual, agendado e
+// automático — todos passam por aqui. Resultado por vídeo×grupo,
+// mesmo formato do envio antigo.
+export async function sendVideosToGroups(
+  videos: VideoToSend[],
+  groupNames: string[],
+  postLink = '',
+): Promise<SendResult[]> {
+  const link = postLink.trim();
+  if (!evolutionConfigured()) {
+    // Fallback monta a legenda com postUrl: troca pelo link do dono.
+    return sendViaWaService(link ? videos.map((v) => ({ ...v, postUrl: link })) : videos, groupNames);
+  }
   const groups = await listEvolutionGroups();
   const jidByName = new Map<string, string>();
   for (const g of groups) {
@@ -73,7 +84,7 @@ export async function sendVideosToGroups(videos: VideoToSend[], groupNames: stri
   }
   const results: SendResult[] = [];
   for (const video of videos) {
-    const text = `${video.caption ? `${video.caption}\n\n` : ''}${video.postUrl}`;
+    const text = `${video.caption ? `${video.caption}\n\n` : ''}${link || video.postUrl}`;
     for (const name of groupNames) {
       const jid = jidByName.get(name.trim().toLowerCase());
       if (!jid) {

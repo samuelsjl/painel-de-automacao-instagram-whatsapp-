@@ -39,6 +39,7 @@ export async function POST(req: Request) {
     results = await sendVideosToGroups(
       pending.map((v) => ({ id: v.id, caption: v.caption, postUrl: v.postUrl, videoUrl: v.videoUrl, thumbnailUrl: v.thumbnailUrl })),
       targetGroups.map((g) => g.name),
+      db.settings.postLink,
     );
   } catch (e) {
     return NextResponse.json({ error: whatsappErrorMessage(e), queued: 0 }, { status: 502 });

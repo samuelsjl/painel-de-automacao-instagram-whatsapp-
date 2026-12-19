@@ -154,6 +154,7 @@ export async function GET(req: Request) {
         results = await sendVideosToGroups(
           [{ id: video.id, caption: video.caption, postUrl: video.postUrl, videoUrl: video.videoUrl, thumbnailUrl: video.thumbnailUrl }],
           groups.map((g) => g.name),
+          db.settings.postLink,
         );
       } catch {
         results = [];
@@ -204,6 +205,7 @@ export async function GET(req: Request) {
         results = await sendVideosToGroups(
           [{ id: video.id, caption: video.caption, postUrl: video.postUrl, videoUrl: video.videoUrl, thumbnailUrl: video.thumbnailUrl }],
           enabledGroups.map((g) => g.name),
+          db.settings.postLink,
         );
       } catch {
         results = [];
