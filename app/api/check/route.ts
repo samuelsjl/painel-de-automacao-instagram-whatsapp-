@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
-import { ensureMediaForVideo, hasDownloadedMedia } from '@/lib/instagram';
+import {
+  ensureMediaForVideo,
+  hasDownloadedMedia,
+  instagramSessionConfigured,
+  instagramSessionMode,
+  type ResolveAttempt,
+} from '@/lib/instagram';
 import { sendVideosToGroups } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
@@ -32,9 +38,33 @@ export async function GET(req: Request) {
   let downloaded = 0;
   let downloadFailed = 0;
   let thumbnailsOnly = 0;
+  // Diagnóstico do lote: por que cada MP4 veio ou não veio. Só
+  // source/status/detail resumido — nunca valores de cookie/sessão.
+  const sanitizeDetail = (detail: string) =>
+    detail
+      .replace(/(sessionid|csrftoken|ds_user_id)=[^;\s"']+/gi, '$1=[oculto]')
+      .slice(0, 240);
+  const attempts: {
+    videoId: number;
+    postUrl: string;
+    ok: boolean;
+    downloadedVideo: boolean;
+    downloadedThumbnail: boolean;
+    error: string | null;
+    tries: ResolveAttempt[];
+  }[] = [];
   for (const video of semMidia.slice(0, DOWNLOAD_BATCH)) {
     if (Date.now() - startedAt > DOWNLOAD_DEADLINE_MS) break;
     const result = await ensureMediaForVideo(video);
+    attempts.push({
+      videoId: video.id,
+      postUrl: video.postUrl,
+      ok: result.ok,
+      downloadedVideo: result.downloadedVideo,
+      downloadedThumbnail: result.downloadedThumbnail,
+      error: result.error ? sanitizeDetail(result.error) : null,
+      tries: result.attempts.map((a) => ({ ...a, detail: sanitizeDetail(a.detail) })),
+    });
     if (result.ok) downloaded++;
     else if (result.downloadedThumbnail || video.thumbnailUrl) thumbnailsOnly++;
     else downloadFailed++;
@@ -101,6 +131,9 @@ export async function GET(req: Request) {
     thumbnailsOnly,
     downloadFailed,
     downloadRemaining,
+    sessionConfigured: instagramSessionConfigured(),
+    sessionMode: instagramSessionMode(),
+    attempts,
     pending: pending.length,
     postedScheduled,
     failedScheduled,

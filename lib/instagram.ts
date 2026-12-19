@@ -23,6 +23,7 @@
 // O arquivo baixado é salvo no Vercel Blob (URL estável) quando
 // BLOB_READ_WRITE_TOKEN existe — URL do CDN do Instagram expira.
 // Sem Blob, guarda-se a URL resolvida do CDN como fallback.
+import { createHash } from 'node:crypto';
 import { put } from '@vercel/blob';
 import type { Video } from './db';
 
@@ -80,15 +81,53 @@ export function shortcodeToMediaId(shortcode: string): string | null {
   return id.toString();
 }
 
+// Monta o header Cookie da sessão.
+//
+// INSTAGRAM_SESSION_COOKIE (cookie completo) tem prioridade e vai
+// intacto. Com só o INSTAGRAM_SESSIONID, completamos o conjunto que o
+// navegador logado enviaria, porque a API web costuma responder
+// require_login/checkpoint quando recebe só o sessionid:
+//   - sessionid vai EXATAMENTE como copiado do DevTools. O valor
+//     armazenado no navegador é URL-encoded (ex.: "123%3Aabc%3A..."),
+//     e é assim que o navegador o envia; o servidor decodifica.
+//     Decodificar aqui (virar "123:abc:...") muda o valor e pode
+//     invalidar a sessão, então não decodificamos.
+//   - ds_user_id é o prefixo numérico do sessionid (antes de %3A ou :),
+//     o mesmo id que o cookie ds_user_id carregaria.
+//   - csrftoken: o Instagram valida que o header x-csrftoken bate com
+//     o cookie csrftoken; o valor em si não precisa ser o original do
+//     navegador para requisições de leitura. Geramos um token estável
+//     (32 caracteres, formato do csrftoken real) derivado por hash do
+//     sessionid, para não mudar a cada requisição nem expor o segredo.
 function sessionCookie(): string {
   const full = (process.env.INSTAGRAM_SESSION_COOKIE || '').trim();
   if (full) return full;
-  const sessionId = (process.env.INSTAGRAM_SESSIONID || '').trim();
-  return sessionId ? `sessionid=${sessionId}` : '';
+  let sessionId = (process.env.INSTAGRAM_SESSIONID || '').trim();
+  if (!sessionId) return '';
+  // Tolera colar "sessionid=..." ou o valor entre aspas.
+  sessionId = sessionId.replace(/^sessionid=/i, '').replace(/^["']|["']$/g, '').trim();
+  if (!sessionId) return '';
+  const parts = [`sessionid=${sessionId}`];
+  const userId = sessionId.match(/^(\d+)(?:%3A|:)/i)?.[1];
+  if (userId) parts.push(`ds_user_id=${userId}`);
+  const csrf = createHash('sha256')
+    .update(`painel-csrftoken:${sessionId}`)
+    .digest('base64')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .slice(0, 32);
+  parts.push(`csrftoken=${csrf}`);
+  return parts.join('; ');
 }
 
 export function instagramSessionConfigured(): boolean {
   return Boolean(sessionCookie());
+}
+
+// Só o modo, nunca o valor — para diagnóstico em /api/check.
+export function instagramSessionMode(): 'cookie-completo' | 'sessionid' | 'nenhuma' {
+  if ((process.env.INSTAGRAM_SESSION_COOKIE || '').trim()) return 'cookie-completo';
+  if ((process.env.INSTAGRAM_SESSIONID || '').trim()) return 'sessionid';
+  return 'nenhuma';
 }
 
 function igHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -96,6 +135,8 @@ function igHeaders(extra: Record<string, string> = {}): Record<string, string> {
     'user-agent': BROWSER_UA,
     'accept-language': 'pt-BR,pt;q=0.9,en;q=0.8',
     'x-ig-app-id': IG_APP_ID,
+    'x-requested-with': 'XMLHttpRequest',
+    referer: 'https://www.instagram.com/',
     ...extra,
   };
   const cookie = sessionCookie();
