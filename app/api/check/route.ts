@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
 import {
+  cobaltConfigured,
   ensureMediaForVideo,
   hasDownloadedMedia,
   instagramSessionConfigured,
@@ -43,6 +44,7 @@ export async function GET(req: Request) {
   const sanitizeDetail = (detail: string) =>
     detail
       .replace(/(sessionid|csrftoken|ds_user_id)=[^;\s"']+/gi, '$1=[oculto]')
+      .replace(/(api[-_ ]?key|authorization)\s*[:=]?\s*[^;\s"']+/gi, '$1=[oculto]')
       .slice(0, 240);
   const attempts: {
     videoId: number;
@@ -74,7 +76,7 @@ export async function GET(req: Request) {
   ).length;
   if (downloaded > 0) logActivity(db, 'video', `Verificação baixou a mídia de ${downloaded} conteúdo(s) do Instagram.`);
   if (thumbnailsOnly > 0) {
-    logActivity(db, 'video', `${thumbnailsOnly} conteúdo(s) ficaram só com a capa: o Instagram não entregou o arquivo de vídeo sem sessão configurada.`);
+    logActivity(db, 'video', `${thumbnailsOnly} conteúdo(s) ficaram só com a capa: o Instagram não entregou o arquivo de vídeo (Cobalt/sessão não resolveram).`);
   }
   if (downloadFailed > 0) logActivity(db, 'video', `${downloadFailed} download(s) de mídia falharam nesta verificação.`);
 
@@ -133,13 +135,14 @@ export async function GET(req: Request) {
     downloadRemaining,
     sessionConfigured: instagramSessionConfigured(),
     sessionMode: instagramSessionMode(),
+    cobaltConfigured: cobaltConfigured(),
     attempts,
     pending: pending.length,
     postedScheduled,
     failedScheduled,
     note:
       downloadRemaining > 0
-        ? 'Ainda há conteúdos sem o arquivo de mídia. Se forem reels, o Instagram costuma exigir sessão logada para entregar o MP4: configure INSTAGRAM_SESSION_COOKIE na Vercel.'
+        ? 'Ainda há conteúdos sem o arquivo de mídia. Se forem reels, o Instagram costuma recusar o MP4 a partir da Vercel: configure o Cobalt (COBALT_API_URL/COBALT_API_KEY) ou uma sessão (INSTAGRAM_SESSION_COOKIE) na Vercel.'
         : 'Todos os conteúdos da biblioteca estão com a mídia baixada.',
   });
 }

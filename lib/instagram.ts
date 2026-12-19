@@ -1,16 +1,25 @@
 // Resolução e download de mídia de posts/reels públicos do Instagram.
 //
 // Como funciona (nesta ordem, parando na primeira que entregar o vídeo):
-//   1. API de mídia do Instagram (`/api/v1/media/<id>/info/`) — é a única
-//      que entrega o MP4 de forma confiável, mas hoje responde
-//      401 `require_login` para requisições sem sessão (verificado em
-//      2026-12-19 contra um reel público). Com uma sessão configurada
-//      nas variáveis de ambiente abaixo, ela passa a funcionar.
-//   2. Página pública do post com User-Agent de crawler social — entrega
+//   1. Cobalt self-hosted (ex.: Railway), quando COBALT_API_URL está
+//      configurada — é o caminho confiável sem cookie, porque quem fala
+//      com o Instagram é o serviço fora da Vercel. A URL devolvida pode
+//      ser um tunnel temporário: ela é baixada na hora e salva no Blob,
+//      nunca guardada como URL final.
+//   2. API de mídia do Instagram (`/api/v1/media/<id>/info/`) — hoje
+//      responde 401 `require_login` / HTML de login para requisições a
+//      partir da Vercel, mesmo com sessão (verificado em 2026-12-19).
+//   3. Página pública do post com User-Agent de crawler social — entrega
 //      os metadados Open Graph (capa em og:image, legenda, autor) sem
 //      login, e o MP4 quando o Instagram inclui og:video no HTML.
-//   3. GraphQL web (`doc_id` do Polaris) — também exige login hoje;
+//   4. GraphQL web (`doc_id` do Polaris) — também exige login hoje;
 //      fica como tentativa extra, útil com sessão configurada.
+//
+// Cobalt opcional (nunca hardcodar; definir só na Vercel):
+//   COBALT_API_URL  endpoint raiz do Cobalt v10, ex.:
+//                   "https://cobalt-xxx.up.railway.app/"
+//   COBALT_API_KEY  chave da instância, enviada como
+//                   "Authorization: Api-Key <chave>" quando definida.
 //
 // Sessão opcional (nunca hardcodar; definir só na Vercel):
 //   INSTAGRAM_SESSION_COOKIE  cookie completo da sessão logada, ex.:
@@ -38,6 +47,10 @@ export interface ResolvedMedia {
   mediaId: string | null;
   videoUrl: string | null;
   thumbnailUrl: string | null;
+  // URLs temporárias (tunnel/redirect do Cobalt) só servem para baixar
+  // o arquivo imediatamente; nunca podem ser guardadas como URL final.
+  videoUrlTemporary: boolean;
+  thumbnailUrlTemporary: boolean;
   caption: string | null;
   username: string | null;
   mediaType: 'video' | 'image' | null;
@@ -130,6 +143,11 @@ export function instagramSessionMode(): 'cookie-completo' | 'sessionid' | 'nenhu
   return 'nenhuma';
 }
 
+// Só o booleano, nunca a URL/chave — para diagnóstico em /api/check.
+export function cobaltConfigured(): boolean {
+  return Boolean((process.env.COBALT_API_URL || '').trim());
+}
+
 function igHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'user-agent': BROWSER_UA,
@@ -165,6 +183,12 @@ function unescapeJsonUrl(url: string): string {
 
 function isHttpUrl(value: unknown): value is string {
   return typeof value === 'string' && /^https:\/\//i.test(value);
+}
+
+// O Cobalt pode rodar em http numa rede interna/local; em produção
+// (Railway) a URL é https. Aceitamos os dois só para ele.
+function isHttpOrHttpsUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
 }
 
 // Procura recursivamente as chaves que o Instagram usa para mídia nos
@@ -231,6 +255,132 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
 }
 
 type PartialMedia = Partial<Omit<ResolvedMedia, 'shortcode' | 'mediaId' | 'attempts' | 'source'>>;
+
+// Cobalt self-hosted (v10): POST { url } no endpoint raiz devolve
+// { status: 'tunnel'|'redirect', url, filename? },
+// { status: 'picker', picker: [{ type, url, thumb }] } ou
+// { status: 'error', error: { code } }. A URL do tunnel é temporária:
+// marcamos como Temporary para o download salvar no Blob na hora e
+// nunca persistir a URL do tunnel. A chave nunca aparece nos attempts.
+async function tryCobalt(postUrl: string, attempts: ResolveAttempt[]): Promise<PartialMedia | null> {
+  const apiUrl = (process.env.COBALT_API_URL || '').trim();
+  if (!apiUrl) return null;
+  let endpoint: string;
+  try {
+    endpoint = new URL(apiUrl).toString();
+  } catch {
+    attempts.push({ source: 'cobalt', status: null, detail: 'COBALT_API_URL inválida.' });
+    return null;
+  }
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    'content-type': 'application/json',
+  };
+  const apiKey = (process.env.COBALT_API_KEY || '').trim();
+  if (apiKey) headers.authorization = `Api-Key ${apiKey}`;
+  try {
+    const res = await fetchWithTimeout(
+      endpoint,
+      { method: 'POST', headers, body: JSON.stringify({ url: postUrl }) },
+      25_000,
+    );
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === 'object') json = parsed as Record<string, unknown>;
+    } catch {
+      json = null;
+    }
+    if (!json) {
+      attempts.push({
+        source: 'cobalt',
+        status: res.status,
+        detail: 'Cobalt respondeu sem JSON válido.',
+      });
+      return null;
+    }
+    const status = typeof json.status === 'string' ? json.status : '';
+
+    if (status === 'error') {
+      const error = json.error as Record<string, unknown> | undefined;
+      const code = typeof error?.code === 'string' ? error.code : 'desconhecido';
+      attempts.push({ source: 'cobalt', status: res.status, detail: `Cobalt devolveu erro: ${code}.` });
+      return null;
+    }
+
+    if (status === 'tunnel' || status === 'redirect') {
+      if (!isHttpOrHttpsUrl(json.url)) {
+        attempts.push({ source: 'cobalt', status: res.status, detail: `Cobalt (${status}) sem URL de mídia.` });
+        return null;
+      }
+      const filename = typeof json.filename === 'string' ? json.filename.toLowerCase() : '';
+      const isImage = /\.(jpe?g|png|webp|gif)$/.test(filename);
+      attempts.push({
+        source: 'cobalt',
+        status: res.status,
+        detail: `Mídia resolvida pelo Cobalt (${status}); download imediato para o Blob.`,
+      });
+      return isImage
+        ? { videoUrl: null, thumbnailUrl: json.url, thumbnailUrlTemporary: true, mediaType: 'image' }
+        : { videoUrl: json.url, videoUrlTemporary: true, thumbnailUrl: null, mediaType: 'video' };
+    }
+
+    if (status === 'picker' && Array.isArray(json.picker)) {
+      const items = json.picker.filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) && typeof item === 'object' && isHttpOrHttpsUrl((item as Record<string, unknown>).url),
+      );
+      const video = items.find((item) => item.type === 'video');
+      const photo = items.find((item) => item.type === 'photo');
+      const chosen = video || photo || items[0];
+      if (!chosen) {
+        attempts.push({ source: 'cobalt', status: res.status, detail: 'Cobalt (picker) sem item de mídia válido.' });
+        return null;
+      }
+      const thumb = isHttpOrHttpsUrl(chosen.thumb) ? chosen.thumb : null;
+      if (chosen.type === 'photo' || (!video && photo)) {
+        attempts.push({
+          source: 'cobalt',
+          status: res.status,
+          detail: 'Foto resolvida pelo Cobalt (picker); download imediato para o Blob.',
+        });
+        return {
+          videoUrl: null,
+          thumbnailUrl: chosen.url as string,
+          thumbnailUrlTemporary: true,
+          mediaType: 'image',
+        };
+      }
+      attempts.push({
+        source: 'cobalt',
+        status: res.status,
+        detail: 'Vídeo resolvido pelo Cobalt (picker); download imediato para o Blob.',
+      });
+      return {
+        videoUrl: chosen.url as string,
+        videoUrlTemporary: true,
+        thumbnailUrl: thumb,
+        thumbnailUrlTemporary: Boolean(thumb),
+        mediaType: 'video',
+      };
+    }
+
+    attempts.push({
+      source: 'cobalt',
+      status: res.status,
+      detail: `Cobalt devolveu status não suportado: ${status || 'vazio'}.`,
+    });
+    return null;
+  } catch (e) {
+    attempts.push({
+      source: 'cobalt',
+      status: null,
+      detail: `Falha ao chamar o Cobalt: ${e instanceof Error ? e.message : String(e)}`,
+    });
+    return null;
+  }
+}
 
 async function tryMediaApi(mediaId: string, attempts: ResolveAttempt[]): Promise<PartialMedia | null> {
   const url = `https://www.instagram.com/api/v1/media/${mediaId}/info/`;
@@ -370,38 +520,68 @@ export async function resolveInstagramMedia(postUrl: string): Promise<ResolvedMe
   const mediaId = shortcodeToMediaId(shortcode);
   const canonical = `https://www.instagram.com/reel/${shortcode}/`;
   const attempts: ResolveAttempt[] = [];
-  const merged: PartialMedia = { videoUrl: null, thumbnailUrl: null, caption: null, username: null, mediaType: null };
+  const merged: PartialMedia = {
+    videoUrl: null,
+    thumbnailUrl: null,
+    videoUrlTemporary: false,
+    thumbnailUrlTemporary: false,
+    caption: null,
+    username: null,
+    mediaType: null,
+  };
   let source = '';
 
   const merge = (partial: PartialMedia | null, from: string) => {
     if (!partial) return;
     if (!source && (partial.videoUrl || partial.thumbnailUrl)) source = from;
-    merged.videoUrl = merged.videoUrl || partial.videoUrl || null;
-    merged.thumbnailUrl = merged.thumbnailUrl || partial.thumbnailUrl || null;
+    if (!merged.videoUrl && partial.videoUrl) {
+      merged.videoUrl = partial.videoUrl;
+      merged.videoUrlTemporary = Boolean(partial.videoUrlTemporary);
+    }
+    if (!merged.thumbnailUrl && partial.thumbnailUrl) {
+      merged.thumbnailUrl = partial.thumbnailUrl;
+      merged.thumbnailUrlTemporary = Boolean(partial.thumbnailUrlTemporary);
+    }
     merged.caption = merged.caption || partial.caption || null;
     merged.username = merged.username || partial.username || null;
     merged.mediaType = merged.mediaType || partial.mediaType || null;
   };
+  const missingMetadata = () => !merged.thumbnailUrl || !merged.caption || !merged.username;
+  // Foto já resolvida (ex.: picker do Cobalt) não precisa caçar vídeo.
+  const needsVideo = () => !merged.videoUrl && merged.mediaType !== 'image';
+
+  // Cobalt primeiro quando configurado: é o caminho confiável (roda
+  // fora da Vercel, sem cookie). Se ele falhar, o fluxo atual segue
+  // sem quebrar. Mesmo com o arquivo vindo do Cobalt, a página pública
+  // ainda completa capa/legenda/autor que ele não devolve.
+  if (cobaltConfigured()) {
+    merge(await tryCobalt(postUrl, attempts), 'cobalt');
+  }
 
   // Com sessão, a API é o caminho direto para o MP4. Sem sessão, ela
   // responde require_login — tentamos mesmo assim (registra a evidência
   // e funciona se o Instagram voltar a expor), mas a página pública vem
   // primeiro para garantir capa/legenda/autor.
   if (instagramSessionConfigured() && mediaId) {
-    merge(await tryMediaApi(mediaId, attempts), 'api-v1-media-info');
-    if (!merged.videoUrl) merge(await tryPublicPage(canonical, attempts), 'pagina-publica-og');
-    if (!merged.videoUrl) merge(await tryGraphql(shortcode, attempts), 'graphql-web');
+    if (needsVideo()) merge(await tryMediaApi(mediaId, attempts), 'api-v1-media-info');
+    if (needsVideo() || missingMetadata()) {
+      merge(await tryPublicPage(canonical, attempts), 'pagina-publica-og');
+    }
+    if (needsVideo()) merge(await tryGraphql(shortcode, attempts), 'graphql-web');
   } else {
-    merge(await tryPublicPage(canonical, attempts), 'pagina-publica-og');
-    if (!merged.videoUrl && mediaId) merge(await tryMediaApi(mediaId, attempts), 'api-v1-media-info');
-    if (!merged.videoUrl && !merged.thumbnailUrl) merge(await tryGraphql(shortcode, attempts), 'graphql-web');
+    if (needsVideo() || missingMetadata()) {
+      merge(await tryPublicPage(canonical, attempts), 'pagina-publica-og');
+    }
+    if (needsVideo() && mediaId) merge(await tryMediaApi(mediaId, attempts), 'api-v1-media-info');
+    if (needsVideo() && !merged.thumbnailUrl) merge(await tryGraphql(shortcode, attempts), 'graphql-web');
   }
 
   if (!merged.videoUrl && !merged.thumbnailUrl) {
     throw new InstagramResolveError(
       'Não consegui resolver a mídia deste post no Instagram. ' +
         'Ele pode ser privado/removido, ou o Instagram está exigindo login para este IP. ' +
-        'Configurar INSTAGRAM_SESSION_COOKIE na Vercel costuma destravar o download.',
+        'Configurar o Cobalt (COBALT_API_URL) ou uma sessão ' +
+        '(INSTAGRAM_SESSION_COOKIE) na Vercel costuma destravar o download.',
       attempts,
     );
   }
@@ -410,6 +590,8 @@ export async function resolveInstagramMedia(postUrl: string): Promise<ResolvedMe
     mediaId,
     videoUrl: merged.videoUrl ?? null,
     thumbnailUrl: merged.thumbnailUrl ?? null,
+    videoUrlTemporary: Boolean(merged.videoUrl && merged.videoUrlTemporary),
+    thumbnailUrlTemporary: Boolean(merged.thumbnailUrl && merged.thumbnailUrlTemporary),
     caption: merged.caption ?? null,
     username: merged.username ?? null,
     mediaType:
@@ -464,13 +646,22 @@ export interface StoredMedia {
 // Baixa o arquivo e, havendo Blob configurado, salva com URL estável.
 // Sem Blob (ou se o Blob falhar), devolve a URL original do CDN — que
 // expira, mas é melhor que nada e fica registrada como fallback.
+// Exceção: com requireStored (URL temporária do Cobalt), nunca devolve
+// a URL de origem — ou salva no Blob, ou lança erro para tentar de novo.
 export async function downloadAndStoreMedia(
   sourceUrl: string,
   shortcode: string,
   kind: 'video' | 'image',
+  options: { requireStored?: boolean } = {},
 ): Promise<StoredMedia> {
   const file = await downloadMediaFile(sourceUrl);
   if (!process.env.BLOB_READ_WRITE_TOKEN) {
+    if (options.requireStored) {
+      throw new Error(
+        'Arquivo resolvido por URL temporária (Cobalt), mas o Vercel Blob ' +
+          'não está configurado para guardar o arquivo baixado.',
+      );
+    }
     return { url: sourceUrl, storedInBlob: false, bytes: file.bytes, contentType: file.contentType };
   }
   const ext = extensionFor(file.contentType, kind === 'video' ? 'mp4' : 'jpg');
@@ -483,7 +674,13 @@ export async function downloadAndStoreMedia(
       contentType: file.contentType,
     });
     return { url, storedInBlob: true, bytes: file.bytes, contentType: file.contentType };
-  } catch {
+  } catch (e) {
+    if (options.requireStored) {
+      throw new Error(
+        'Baixei o arquivo da URL temporária (Cobalt), mas falhei ao salvar ' +
+          `no Vercel Blob: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
     return { url: sourceUrl, storedInBlob: false, bytes: file.bytes, contentType: file.contentType };
   }
 }
@@ -539,11 +736,15 @@ export async function ensureMediaForVideo(video: Video): Promise<EnsureMediaResu
   if ((!video.sourceUsername || video.sourceUsername === 'manual') && resolved.username) {
     video.sourceUsername = resolved.username;
   }
-  if (resolved.mediaType === 'video') video.mediaType = 'video';
+  if (resolved.mediaType) video.mediaType = resolved.mediaType;
 
   try {
     if (resolved.videoUrl) {
-      const stored = await downloadAndStoreMedia(resolved.videoUrl, resolved.shortcode, 'video');
+      // URL do Cobalt pode ser tunnel temporário: baixa na hora e exige
+      // Blob, para nunca guardar só a URL do tunnel.
+      const stored = await downloadAndStoreMedia(resolved.videoUrl, resolved.shortcode, 'video', {
+        requireStored: resolved.videoUrlTemporary,
+      });
       video.videoUrl = stored.url;
       video.mediaType = 'video';
       base.downloadedVideo = true;
@@ -552,14 +753,20 @@ export async function ensureMediaForVideo(video: Video): Promise<EnsureMediaResu
     }
     if (resolved.thumbnailUrl && !video.thumbnailUrl) {
       try {
-        const storedThumb = await downloadAndStoreMedia(resolved.thumbnailUrl, resolved.shortcode, 'image');
+        const storedThumb = await downloadAndStoreMedia(resolved.thumbnailUrl, resolved.shortcode, 'image', {
+          requireStored: resolved.thumbnailUrlTemporary,
+        });
         video.thumbnailUrl = storedThumb.url;
         base.downloadedThumbnail = true;
         base.storedInBlob = base.storedInBlob || storedThumb.storedInBlob;
         base.bytes += storedThumb.bytes;
-      } catch {
-        // Capa é acessório: se falhar, guarda a URL do CDN mesmo assim.
-        video.thumbnailUrl = resolved.thumbnailUrl;
+      } catch (e) {
+        // Foto cuja URL é temporária é o arquivo principal: se não
+        // baixar/salvar agora, é erro (nunca guardar a URL do tunnel).
+        if (resolved.mediaType === 'image' && resolved.thumbnailUrlTemporary) throw e;
+        // Capa é acessório: se falhar, guarda a URL do CDN mesmo assim —
+        // mas nunca uma URL temporária do Cobalt.
+        if (!resolved.thumbnailUrlTemporary) video.thumbnailUrl = resolved.thumbnailUrl;
       }
     }
   } catch (e) {
@@ -574,7 +781,8 @@ export async function ensureMediaForVideo(video: Video): Promise<EnsureMediaResu
     ...base,
     error:
       'O Instagram entregou só a capa deste conteúdo, sem o arquivo de vídeo. ' +
-      'Sem uma sessão configurada (INSTAGRAM_SESSION_COOKIE na Vercel), o MP4 de reels ' +
-      'nem sempre é exposto para download.',
+      'Sem o Cobalt configurado (COBALT_API_URL) ou uma sessão ' +
+      '(INSTAGRAM_SESSION_COOKIE) na Vercel, o MP4 de reels nem sempre é ' +
+      'exposto para download.',
   };
 }

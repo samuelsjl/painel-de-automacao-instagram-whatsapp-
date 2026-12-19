@@ -69,6 +69,11 @@ sem planos. Um único dono: Instagram `@magaobombado`.
     download do MP4 de reels (ver "Limites honestos").
   - `INSTAGRAM_SESSIONID` — alternativa ao item acima: só o valor do
     cookie `sessionid`.
+  - `COBALT_API_URL` — opcional, endpoint raiz de um Cobalt
+    self-hosted (ex.: no Railway, `https://cobalt-xxx.up.railway.app/`).
+    Quando definida, é o primeiro resolvedor de mídia (sem cookie).
+  - `COBALT_API_KEY` — chave dessa instância do Cobalt, enviada como
+    `Authorization: Api-Key <chave>`; só nas variáveis da Vercel.
   - `WHATSAPP_PHONE` — padrão `88994093255` (seed; número correto do Samuel, +55 88 99409-3255).
   - `CHECK_INTERVAL_MINUTES` — padrão `30`.
 
@@ -98,15 +103,19 @@ sem planos. Um único dono: Instagram `@magaobombado`.
     públicos (capa, legenda, autor — via tags `og:` da página) e a
     imagem de posts de foto; a API de mídia
     (`/api/v1/media/<id>/info/`) e o GraphQL respondem
-    `401 require_login` para o MP4 de reels. Ou seja: **foto baixa
-    sem sessão; reel normalmente precisa de sessão**. Para destravar,
-    configure `INSTAGRAM_SESSION_COOKIE` (ou `INSTAGRAM_SESSIONID`)
-    nas variáveis de ambiente da Vercel com uma sessão logada — o
-    painel usa esse cookie só nas chamadas ao Instagram. Posts
-    privados/removidos não baixam de nenhum jeito, e IP de datacenter
-    (Vercel) pode sofrer bloqueio/rate-limit do Instagram mesmo com
-    sessão; nesse caso o erro aparece na resposta e no histórico, e
-    a próxima verificação tenta de novo. Para testar o resolvedor:
+    `401 require_login` / HTML de login para o MP4 de reels a partir
+    da Vercel, mesmo com sessão configurada. Ou seja: **foto baixa
+    sem sessão; reel precisa de outro caminho**. O caminho escolhido
+    é o **Cobalt self-hosted** (ex.: Railway): com `COBALT_API_URL`
+    (e `COBALT_API_KEY`) nas variáveis da Vercel, ele é tentado
+    primeiro, sem cookie; a URL temporária (tunnel) que ele devolve é
+    baixada na hora e salva no Blob — nunca guardada como URL final.
+    Se o Cobalt falhar, o painel segue para API de mídia, página
+    pública e GraphQL. O `/api/check` mostra `cobaltConfigured` e as
+    tentativas (`attempts`, incluindo a do `cobalt`) sem expor a
+    chave. Posts privados/removidos não baixam de nenhum jeito; se o
+    download falhar, o erro aparece na resposta e no histórico, e a
+    próxima verificação tenta de novo. Para testar o resolvedor:
     `node scripts/test-instagram-download.mjs [url-do-post]`.
 - **Feed:** a descoberta de posts novos de um perfil continua sendo
   feita pelo agente com
