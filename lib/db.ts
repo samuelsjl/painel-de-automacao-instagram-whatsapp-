@@ -119,8 +119,9 @@ const SEED_FETCHED_AT = '2026-12-07T20:26:34.835Z';
 // em 2026-12-07 via `instagram-cli posts --username allefdosgemeos
 // --post-types POST,REEL` (conta @magaobombado). Filtrados para o autor
 // @allefdosgemeos — o comando também devolve posts de contas relacionadas,
-// que foram descartados. videoUrl/thumbnailUrl ficam nulos até o agente
-// baixar o arquivo MP4/PNG de cada post; o postUrl é o link real do post.
+// que foram descartados. videoUrl/thumbnailUrl começam nulos e são
+// preenchidos pelo download do painel (lib/instagram.ts) na verificação
+// periódica ou ao tocar em Baixar; o postUrl é o link real do post.
 function seedVideos(): Video[] {
   const rows: Array<[string, string, string, string, number, number]> = [
     // [instagramPostId, postUrl, caption, postCreatedAt, likes, comments] — Reels

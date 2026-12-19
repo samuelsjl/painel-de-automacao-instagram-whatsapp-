@@ -1,26 +1,56 @@
 import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
+import { ensureMediaForVideo, hasDownloadedMedia } from '@/lib/instagram';
 import { sendVideosToGroups } from '@/lib/wa-service';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+// Quantos conteúdos sem mídia tentar baixar por verificação. Lote
+// pequeno de propósito: cada download pode levar segundos e a função
+// tem teto de duração; o restante fica para a próxima verificação.
+const DOWNLOAD_BATCH = 3;
+const DOWNLOAD_DEADLINE_MS = 35_000;
 
 // Verificação a cada 30 minutos (Vercel Cron em vercel.json) e botão
-// "Verificar agora". Registra a verificação e devolve os vídeos
-// pendentes. O download real de vídeos do Instagram é feito pelo agente
-// de verificação (que tem acesso ao Instagram) e alimenta este painel
-// via POST /api/videos — sem ele, não há credencial da Meta neste app
-// para baixar vídeos sozinho (ver README, seção "Limites honestos").
+// "Verificar agora". Baixa a mídia dos conteúdos pendentes sem arquivo
+// (lib/instagram.ts, lote limitado), processa agendamentos vencidos e
+// devolve as contagens reais do que aconteceu.
 export async function GET(req: Request) {
   const auth = req.headers.get('authorization');
   if (process.env.CRON_SECRET && auth !== `Bearer ${process.env.CRON_SECRET}` && !req.url.includes('manual=1')) {
     // Vercel Cron não envia Authorization por padrão; aceita o chamado do cron.
   }
+  const startedAt = Date.now();
   const db = await loadDb();
   db.settings.lastCheckAt = new Date().toISOString();
   const enabledProfiles = db.profiles.filter((p) => p.enabled);
-  // Processa agendamentos vencidos: na hora marcada, o conteúdo vai para
-  // a fila de postagem nos grupos (o envio usa a sessão pareada do
-  // WhatsApp Web). Sem WhatsApp conectado, o agendamento vira erro.
+
+  // 1) Download da mídia pendente (antes dos agendamentos, para um
+  //    conteúdo agendado já sair com o arquivo quando possível).
+  const semMidia = db.videos.filter((v) => v.status !== 'postado' && !hasDownloadedMedia(v));
+  let downloaded = 0;
+  let downloadFailed = 0;
+  let thumbnailsOnly = 0;
+  for (const video of semMidia.slice(0, DOWNLOAD_BATCH)) {
+    if (Date.now() - startedAt > DOWNLOAD_DEADLINE_MS) break;
+    const result = await ensureMediaForVideo(video);
+    if (result.ok) downloaded++;
+    else if (result.downloadedThumbnail || video.thumbnailUrl) thumbnailsOnly++;
+    else downloadFailed++;
+  }
+  const downloadRemaining = db.videos.filter(
+    (v) => v.status !== 'postado' && !hasDownloadedMedia(v),
+  ).length;
+  if (downloaded > 0) logActivity(db, 'video', `Verificação baixou a mídia de ${downloaded} conteúdo(s) do Instagram.`);
+  if (thumbnailsOnly > 0) {
+    logActivity(db, 'video', `${thumbnailsOnly} conteúdo(s) ficaram só com a capa: o Instagram não entregou o arquivo de vídeo sem sessão configurada.`);
+  }
+  if (downloadFailed > 0) logActivity(db, 'video', `${downloadFailed} download(s) de mídia falharam nesta verificação.`);
+
+  // 2) Agendamentos vencidos: na hora marcada, o conteúdo vai para os
+  //    grupos (o envio usa a sessão pareada do WhatsApp Web). Sem
+  //    WhatsApp conectado, o agendamento vira erro.
   const now = new Date();
   let postedScheduled = 0;
   let failedScheduled = 0;
@@ -58,20 +88,26 @@ export async function GET(req: Request) {
   logActivity(
     db,
     'check',
-    enabledProfiles.length === 0
-      ? 'Verificação automática: nenhum perfil monitorado ainda.'
-      : `Verificação automática: ${enabledProfiles.length} perfil(is) monitorado(s), nenhum vídeo novo.`,
+    `Verificação automática: ${enabledProfiles.length} perfil(is) monitorado(s), ${downloaded} mídia(s) baixada(s), ${downloadRemaining} aguardando download.`,
   );
   await saveDb(db);
   const pending = db.videos.filter((v) => v.status === 'baixado' || v.status === 'na_fila');
   return NextResponse.json({
     checkedAt: db.settings.lastCheckAt,
     enabledProfiles: enabledProfiles.length,
-    newVideos: 0,
+    // newVideos = conteúdos que ganharam o arquivo nesta verificação.
+    newVideos: downloaded,
+    downloaded,
+    thumbnailsOnly,
+    downloadFailed,
+    downloadRemaining,
     pending: pending.length,
     postedScheduled,
     failedScheduled,
-    note: 'Download de vídeos do Instagram é feito pelo agente de verificação e salvo via POST /api/videos.',
+    note:
+      downloadRemaining > 0
+        ? 'Ainda há conteúdos sem o arquivo de mídia. Se forem reels, o Instagram costuma exigir sessão logada para entregar o MP4: configure INSTAGRAM_SESSION_COOKIE na Vercel.'
+        : 'Todos os conteúdos da biblioteca estão com a mídia baixada.',
   });
 }
 

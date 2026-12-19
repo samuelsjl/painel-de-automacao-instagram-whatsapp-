@@ -23,7 +23,8 @@
     "build": "next build",
     "dev": "next dev",
     "lint": "next lint",
-    "start": "next start"
+    "start": "next start",
+    "test:instagram": "node scripts/test-instagram-download.mjs"
   },
   "version": "1.0.0"
 }

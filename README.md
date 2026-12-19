@@ -63,6 +63,12 @@ sem planos. Um único dono: Instagram `@magaobombado`.
   - `CRON_SECRET` — opcional, segredo do cron (se definido, o
     `/api/check` manual exige `?manual=1`).
   - `INSTAGRAM_USERNAME` — padrão `magaobombado` (seed).
+  - `INSTAGRAM_SESSION_COOKIE` — opcional, cookie completo de uma
+    sessão logada do Instagram (`sessionid=...; csrftoken=...`), só
+    nas variáveis da Vercel, nunca commitado. É o que destrava o
+    download do MP4 de reels (ver "Limites honestos").
+  - `INSTAGRAM_SESSIONID` — alternativa ao item acima: só o valor do
+    cookie `sessionid`.
   - `WHATSAPP_PHONE` — padrão `88994093255` (seed; número correto do Samuel, +55 88 99409-3255).
   - `CHECK_INTERVAL_MINUTES` — padrão `30`.
 
@@ -76,20 +82,41 @@ sem planos. Um único dono: Instagram `@magaobombado`.
   um grupo recebeu; se o grupo não existe no WhatsApp ou o envio
   falhar, marca "erro" e mostra o motivo. Sem WhatsApp pareado, a
   postagem bloqueia com 409.
-- O download de vídeos do Instagram é alimentado pelo agente de
-  verificação, que salva os conteúdos via `POST /api/videos`. Este app
-  sozinho não tem credencial da Meta nem sessão de navegador para
-  baixar vídeos — sem essas credenciais, a verificação registra o
-  check e devolve os vídeos já salvos.
-- **Feed:** a leitura dos posts é feita pelo agente com
+- **Download do Instagram (lib/instagram.ts):** o painel resolve e
+  baixa a mídia a partir do link do post — ao colar um link
+  (`POST /api/content`), ao tocar em **Baixar**
+  (`GET /api/videos/[id]/download`) e na verificação periódica
+  (`GET /api/check`, lote de 3 por vez). O arquivo é salvo no Vercel
+  Blob com URL estável (`instagram-media/<shortcode>.mp4|.jpg`),
+  porque URL do CDN do Instagram expira; sem Blob, guarda a URL do
+  CDN como fallback. Status só vira `baixado` com o arquivo de
+  verdade (capa sozinha não conta como vídeo baixado), e
+  `POST /api/videos` é upsert: reenviar um post completa os campos
+  vazios em vez de ignorar.
+  - **Limite real, verificado em 2026-12-19** contra um reel público
+    da biblioteca: sem login, o Instagram entrega só os metadados
+    públicos (capa, legenda, autor — via tags `og:` da página) e a
+    imagem de posts de foto; a API de mídia
+    (`/api/v1/media/<id>/info/`) e o GraphQL respondem
+    `401 require_login` para o MP4 de reels. Ou seja: **foto baixa
+    sem sessão; reel normalmente precisa de sessão**. Para destravar,
+    configure `INSTAGRAM_SESSION_COOKIE` (ou `INSTAGRAM_SESSIONID`)
+    nas variáveis de ambiente da Vercel com uma sessão logada — o
+    painel usa esse cookie só nas chamadas ao Instagram. Posts
+    privados/removidos não baixam de nenhum jeito, e IP de datacenter
+    (Vercel) pode sofrer bloqueio/rate-limit do Instagram mesmo com
+    sessão; nesse caso o erro aparece na resposta e no histórico, e
+    a próxima verificação tenta de novo. Para testar o resolvedor:
+    `node scripts/test-instagram-download.mjs [url-do-post]`.
+- **Feed:** a descoberta de posts novos de um perfil continua sendo
+  feita pelo agente com
   `instagram-cli posts --username <perfil> --post-types POST,REEL`
   (o comando devolve também posts de contas relacionadas — o painel
-  só mostra os do autor do perfil). A saída do Instagram não traz
-  URL direta do arquivo MP4/PNG nem da miniatura do post: o cartão
-  do feed mostra o avatar do perfil, o tipo, a legenda, a data e os
-  contadores, e o botão **Baixar** só entrega o arquivo depois que o
-  agente baixa a mídia e salva `videoUrl`/`thumbnailUrl` (antes
-  disso, ele avisa que o arquivo ainda não foi baixado).
+  só mostra os do autor do perfil), que salva os conteúdos via
+  `POST /api/videos`. O que mudou: o arquivo de cada conteúdo não
+  depende mais do agente — o painel baixa a mídia sozinho pelos
+  caminhos acima, e o botão **Baixar** resolve na hora se o arquivo
+  ainda não estiver salvo.
 - **Pareamento do WhatsApp dentro do painel da Vercel:** o botão
   "Gerar código" chama `POST /api/whatsapp/pairing`, que gera o código
   real do WhatsApp Web por número de telefone usando Baileys
