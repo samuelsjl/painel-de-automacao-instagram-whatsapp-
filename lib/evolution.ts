@@ -373,23 +373,55 @@ export async function setEvolutionWebhook(url: string, secret?: string): Promise
 }
 
 // Baixa a mídia de uma mensagem recebida em base64 — caminho de
-// reserva quando o webhook não trouxe o arquivo junto.
-export async function getEvolutionMediaBase64(key: {
-  id: string;
-  remoteJid: string;
-  fromMe?: boolean;
-}): Promise<{ base64: string | null; mimetype: string | null }> {
-  const data = (await evo(`/chat/getBase64FromMediaMessage/${instanceName()}`, {
-    method: 'POST',
-    body: JSON.stringify({
-      message: { key: { id: key.id, remoteJid: key.remoteJid, fromMe: key.fromMe ?? false } },
-      convertToMp4: false,
-    }),
-  }, true)) as Record<string, unknown>;
-  return {
-    base64: typeof data.base64 === 'string' && data.base64 ? data.base64 : null,
-    mimetype: typeof data.mimetype === 'string' && data.mimetype ? data.mimetype : null,
-  };
+// reserva quando o webhook não trouxe o arquivo junto (em
+// produção o webhook chegou sem base64 mesmo com base64:true).
+//
+// Importante: mandar SÓ a key não basta nesta instalação — a
+// Evolution não guarda as mensagens recebidas no banco
+// (DATABASE_SAVE_DATA_NEW_MESSAGE desligado), então ela não tem
+// de onde recuperar a mídia e devolve erro/sem arquivo. O que
+// funciona é mandar a mensagem COMPLETA como veio no webhook
+// ({ key, message: { videoMessage/imageMessage: { url, mediaKey,
+// ... } }, participant, ... }): é dela que o Baileys baixa e
+// descriptografa o arquivo. Se a completa falhar, tenta a forma
+// só-key como último recurso (instalações que salvam mensagens).
+export async function getEvolutionMediaBase64(
+  fullMessage: Record<string, unknown>,
+): Promise<{ base64: string | null; mimetype: string | null }> {
+  const key = (fullMessage.key ?? {}) as Record<string, unknown>;
+  const attempts: Record<string, unknown>[] = [
+    fullMessage,
+    { key: { id: key.id, remoteJid: key.remoteJid, fromMe: key.fromMe ?? false, participant: key.participant } },
+  ];
+  let lastError: unknown = null;
+  for (const message of attempts) {
+    try {
+      const data = (await evo(`/chat/getBase64FromMediaMessage/${instanceName()}`, {
+        method: 'POST',
+        body: JSON.stringify({ message, convertToMp4: false }),
+      }, true)) as Record<string, unknown>;
+      // Formatos de resposta: { base64, mimetype } na raiz (v2),
+      // aninhado em media/data, ou com prefixo data:.
+      const nested = [data, data.media, data.data].filter(
+        (v): v is Record<string, unknown> => Boolean(v) && typeof v === 'object',
+      );
+      for (const item of nested) {
+        if (typeof item.base64 === 'string' && item.base64.length > 100) {
+          return {
+            base64: item.base64.replace(/^data:[^;]+;base64,/, ''),
+            mimetype: typeof item.mimetype === 'string' && item.mimetype ? item.mimetype : null,
+          };
+        }
+      }
+      lastError = new EvolutionError('resposta sem base64');
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  // Erro real para o chamador registrar (mensagem já sem segredos:
+  // evo() redige a chave). Sem arquivo e sem erro = não acontece:
+  // ou devolve base64, ou lança com o motivo.
+  throw lastError instanceof Error ? lastError : new EvolutionError('sem arquivo');
 }
 
 export async function logoutEvolution(): Promise<void> {

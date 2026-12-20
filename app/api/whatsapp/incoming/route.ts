@@ -61,6 +61,7 @@ function mediaOf(message: Rec): { kind: 'video' | 'image'; caption: string; mime
 function base64Of(data: Rec, message: Rec): string {
   const candidates = [
     data.base64,
+    asRec(data.media).base64,
     message.base64,
     asRec(message.videoMessage).base64,
     asRec(message.imageMessage).base64,
@@ -112,13 +113,25 @@ async function processMessage(db: Db, data: Rec): Promise<string> {
 
   let base64 = base64Of(data, message);
   let mimetype = media.mimetype;
+  let fetchError = '';
   if (!base64) {
-    const fetched = await getEvolutionMediaBase64({ id: messageId, remoteJid, fromMe: false }).catch(() => null);
-    base64 = fetched?.base64 ?? '';
-    if (fetched?.mimetype) mimetype = fetched.mimetype;
+    // Webhook sem arquivo: busca na Evolution mandando a mensagem
+    // completa (key + message com url/mediaKey), não só a key.
+    try {
+      const fetched = await getEvolutionMediaBase64(data);
+      base64 = fetched.base64 ?? '';
+      if (fetched.mimetype) mimetype = fetched.mimetype;
+    } catch (e) {
+      fetchError = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      console.error('[whatsapp] captura: baixar mídia falhou:', fetchError);
+    }
   }
   if (!base64) {
-    logActivity(db, 'whatsapp', `Captura: ${media.kind === 'video' ? 'vídeo' : 'foto'} do grupo "${origin.name}" sem arquivo para baixar — não postado.`);
+    logActivity(
+      db,
+      'whatsapp',
+      `Captura: ${media.kind === 'video' ? 'vídeo' : 'foto'} do grupo "${origin.name}" sem arquivo para baixar — não postado.${fetchError ? ` Motivo: ${fetchError}` : ''}`,
+    );
     return 'sem-arquivo';
   }
   // Teto de segurança (~60 MB de arquivo): vídeo maior que isso
