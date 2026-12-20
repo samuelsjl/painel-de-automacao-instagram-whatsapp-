@@ -20,6 +20,8 @@
 // 'EVOLUTION_NOT_CONFIGURED' e as rotas respondem erro limpo —
 // o painel nunca quebra por falta de configuração.
 
+import { normalizeWhatsappNumber } from './phone';
+
 export class EvolutionError extends Error {
   status?: number;
   constructor(code: string, status?: number) {
@@ -110,6 +112,34 @@ export interface EvolutionStatus {
   instanceExists: boolean | null; // null = não deu para listar
   state: EvolutionState;
   connected: boolean;
+  // Número conectado (só dígitos, com DDI), vindo do ownerJid da
+  // instância. Null quando desconectado ou não informado.
+  connectedNumber: string | null;
+}
+
+// Número do dono da instância em qualquer formato que o serviço
+// devolva: ownerJid ("5588...@s.whatsapp.net"), number ou phone,
+// na raiz ou aninhado em `instance`.
+function extractOwnerNumber(raw: unknown): string | null {
+  const s = (raw as {
+    instance?: { ownerJid?: unknown; owner?: unknown; number?: unknown; phone?: unknown; wuid?: unknown };
+    ownerJid?: unknown;
+    owner?: unknown;
+    number?: unknown;
+    phone?: unknown;
+    wuid?: unknown;
+  }) ?? {};
+  for (const value of [
+    s.ownerJid, s.instance?.ownerJid,
+    s.number, s.instance?.number,
+    s.phone, s.instance?.phone,
+    s.owner, s.instance?.owner,
+    s.wuid, s.instance?.wuid,
+  ]) {
+    const digits = normalizeWhatsappNumber(value);
+    if (digits) return digits;
+  }
+  return null;
 }
 
 function normalizeState(raw: unknown): EvolutionState {
@@ -134,7 +164,7 @@ function normalizeState(raw: unknown): EvolutionState {
 // Lista as instâncias (chave global). Formato v2.3.8: array de
 // { id, name, connectionStatus, ownerJid, profileName, integration,
 //   number, ... }. Versões antigas aninhavam em { instance: {...} }.
-export async function fetchInstances(): Promise<{ name: string; state: EvolutionState }[]> {
+export async function fetchInstances(): Promise<{ name: string; state: EvolutionState; ownerNumber: string | null }[]> {
   const data = (await evo('/instance/fetchInstances')) as unknown;
   const list = Array.isArray(data)
     ? data
@@ -152,19 +182,22 @@ export async function fetchInstances(): Promise<{ name: string; state: Evolution
     return {
       name: String(item.name ?? item.instanceName ?? item.instance?.name ?? item.instance?.instanceName ?? ''),
       state: normalizeState(item),
+      ownerNumber: extractOwnerNumber(item),
     };
   });
 }
 
 // exists=null quando não deu para listar (erro de rede/serviço):
 // diferente de "não existe", para não tentar recriar à toa.
-async function findInstance(): Promise<{ exists: boolean | null; state: EvolutionState }> {
+async function findInstance(): Promise<{ exists: boolean | null; state: EvolutionState; ownerNumber: string | null }> {
   try {
     const list = await fetchInstances();
     const found = list.find((i) => i.name === instanceName());
-    return found ? { exists: true, state: found.state } : { exists: false, state: 'close' };
+    return found
+      ? { exists: true, state: found.state, ownerNumber: found.ownerNumber }
+      : { exists: false, state: 'close', ownerNumber: null };
   } catch {
-    return { exists: null, state: 'unknown' };
+    return { exists: null, state: 'unknown', ownerNumber: null };
   }
 }
 
@@ -175,27 +208,30 @@ export async function instanceExists(): Promise<boolean> {
 // Estado da conexão da instância: open = WhatsApp conectado.
 export async function getEvolutionStatus(): Promise<EvolutionStatus> {
   if (!evolutionConfigured()) {
-    return { configured: false, instance: instanceName(), instanceExists: null, state: 'unknown', connected: false };
+    return { configured: false, instance: instanceName(), instanceExists: null, state: 'unknown', connected: false, connectedNumber: null };
   }
   const found = await findInstance();
   if (found.exists === false) {
-    return { configured: true, instance: instanceName(), instanceExists: false, state: 'close', connected: false };
+    return { configured: true, instance: instanceName(), instanceExists: false, state: 'close', connected: false, connectedNumber: null };
   }
   try {
     const data = await evo(`/instance/connectionState/${instanceName()}`, {}, true);
     const state = normalizeState(data);
+    // Se o connectionState vier sem estado reconhecível, usa o
+    // connectionStatus da listagem.
+    const finalState = state === 'unknown' ? found.state : state;
+    const connected = finalState === 'open';
     return {
       configured: true,
       instance: instanceName(),
       instanceExists: true,
-      // Se o connectionState vier sem estado reconhecível, usa o
-      // connectionStatus da listagem.
-      state: state === 'unknown' ? found.state : state,
-      connected: (state === 'unknown' ? found.state : state) === 'open',
+      state: finalState,
+      connected,
+      connectedNumber: connected ? (extractOwnerNumber(data) ?? found.ownerNumber) : null,
     };
   } catch (e) {
     if (found.exists === null && e instanceof EvolutionError && e.status === 404) {
-      return { configured: true, instance: instanceName(), instanceExists: false, state: 'close', connected: false };
+      return { configured: true, instance: instanceName(), instanceExists: false, state: 'close', connected: false, connectedNumber: null };
     }
     return {
       configured: true,
@@ -203,6 +239,7 @@ export async function getEvolutionStatus(): Promise<EvolutionStatus> {
       instanceExists: found.exists,
       state: found.state,
       connected: found.state === 'open',
+      connectedNumber: found.state === 'open' ? found.ownerNumber : null,
     };
   }
 }

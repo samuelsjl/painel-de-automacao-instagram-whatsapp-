@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { formatWhatsappNumber } from '@/lib/phone';
 
 type Dash = {
   activity: { id: number; kind: string; message: string; createdAt: string }[];
@@ -198,7 +199,7 @@ export default function Page() {
   const [qrUpdatedAt, setQrUpdatedAt] = useState<string | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrError, setQrError] = useState('');
-  const [waStatus, setWaStatus] = useState<{ configured: boolean; connected: boolean } | null>(null);
+  const [waStatus, setWaStatus] = useState<{ configured: boolean; connected: boolean; connectedNumber?: string | null } | null>(null);
   const [contactSearch, setContactSearch] = useState('');
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
@@ -247,7 +248,7 @@ export default function Page() {
     void (async () => {
       try {
         const r = await api('/api/evolution/status');
-        setWaStatus({ configured: Boolean(r.configured), connected: Boolean(r.connected) });
+        setWaStatus({ configured: Boolean(r.configured), connected: Boolean(r.connected), connectedNumber: r.connected ? (r.connectedNumber ?? null) : null });
         if (r.connected) await load();
       } catch { setWaStatus(null); }
     })();
@@ -263,7 +264,7 @@ export default function Page() {
       try {
         const r = await api('/api/evolution/qr');
         if (r.status === 'conectado' || r.connected) {
-          setWaStatus((s) => (s ? { ...s, connected: true } : s));
+          setWaStatus((s) => (s ? { ...s, connected: true, connectedNumber: s.connectedNumber ?? null } : s));
           setQrUrl(null);
           await load();
           return;
@@ -419,7 +420,7 @@ export default function Page() {
     try {
       const r = await api('/api/whatsapp/disconnect', 'POST');
       setSchedGroups([]);
-      setWaStatus((s) => (s ? { ...s, connected: false } : s));
+      setWaStatus((s) => (s ? { ...s, connected: false, connectedNumber: null } : s));
       setQrUrl(null);
       setMsg(r.message || 'WhatsApp desconectado. Os grupos foram removidos do painel.');
       await load();
@@ -434,6 +435,11 @@ export default function Page() {
     try {
       const r = await api('/api/whatsapp/verify', 'POST');
       if (r.status === 'desconectado') setSchedGroups([]);
+      setWaStatus((s) => ({
+        configured: s?.configured ?? true,
+        connected: Boolean(r.connected),
+        connectedNumber: r.connected ? (r.connectedNumber ?? null) : null,
+      }));
       setMsg(r.message || (r.connected ? 'WhatsApp conectado.' : 'Ainda não pareado.'));
       await load();
     } catch (e) {
@@ -653,7 +659,22 @@ export default function Page() {
           <div className="panel">
             <h2>WhatsApp <span className={s?.whatsappStatus === 'conectado' ? 'badge ok' : 'badge warn'}>{s?.whatsappStatus === 'conectado' ? 'conectado' : 'não conectado'}</span></h2>
             {s?.whatsappStatus === 'conectado' ? (
-              <p>WhatsApp conectado e pronto para postar nos grupos.</p>
+              <>
+                {(() => {
+                  // Número real do estado consultado; antes da
+                  // consulta, o guardado no painel. Desconectado,
+                  // este bloco nem aparece.
+                  const number = formatWhatsappNumber(
+                    waStatus ? waStatus.connectedNumber : s?.whatsappPhone,
+                  );
+                  return number ? (
+                    <p style={{ fontSize: 18 }}>
+                      WhatsApp conectado: <strong>{number}</strong>
+                    </p>
+                  ) : null;
+                })()}
+                <p>WhatsApp conectado e pronto para postar nos grupos.</p>
+              </>
             ) : (
               <>
                 <p>Para conectar, gere o QR Code e escaneie com o WhatsApp do celular em <i>Aparelhos conectados → Conectar um aparelho</i>.</p>

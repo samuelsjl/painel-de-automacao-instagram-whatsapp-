@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { loadDb, logActivity, saveDb } from '@/lib/db';
 import { clearWhatsappGroups, refreshWhatsappStatus, whatsappChannelConfigured } from '@/lib/whatsapp-channel';
 import { checkWhatsAppConnection, clearWhatsAppAuth } from '@/lib/wa-service';
+import { formatWhatsappNumber } from '@/lib/phone';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -14,11 +15,16 @@ export async function POST() {
     if (whatsappChannelConfigured()) {
       const connected = await refreshWhatsappStatus(db);
       await saveDb(db);
+      const connectedNumber = connected ? db.settings.whatsappPhone : null;
+      const formatted = formatWhatsappNumber(connectedNumber);
       return NextResponse.json({
         connected,
         status: db.settings.whatsappStatus,
+        connectedNumber,
         message: connected
-          ? 'WhatsApp conectado.'
+          ? formatted
+            ? `WhatsApp conectado: ${formatted}.`
+            : 'WhatsApp conectado.'
           : 'Ainda não conectado. Escaneie o QR Code com o WhatsApp do celular e toque em "Verificar conexão" de novo.',
       });
     }
@@ -30,11 +36,12 @@ export async function POST() {
       db.settings.whatsappPhoneCodeAt = null;
       db.settings.whatsappPhoneCodeExpiresAt = null;
       await saveDb(db);
-      return NextResponse.json({ connected: true, status: 'conectado', message: 'WhatsApp conectado.' });
+      return NextResponse.json({ connected: true, status: 'conectado', connectedNumber: db.settings.whatsappPhone, message: 'WhatsApp conectado.' });
     }
     if (loggedOut) {
       await clearWhatsAppAuth().catch(() => undefined);
       db.settings.whatsappStatus = 'desconectado';
+      db.settings.whatsappPhone = null;
       db.settings.whatsappPhoneCode = null;
       db.settings.whatsappPhoneCodeAt = null;
       db.settings.whatsappPhoneCodeExpiresAt = null;
@@ -52,6 +59,7 @@ export async function POST() {
       return NextResponse.json({
         connected: false,
         status: 'desconectado',
+        connectedNumber: null,
         message: 'A sessão do WhatsApp caiu. Gere um QR Code novo para conectar de novo.',
       });
     }
@@ -60,6 +68,7 @@ export async function POST() {
     return NextResponse.json({
       connected: false,
       status: 'aguardando_pareamento',
+      connectedNumber: null,
       message: 'Ainda não conectado. Escaneie o QR Code com o WhatsApp do celular e toque em "Verificar conexão" de novo.',
     });
   } catch {

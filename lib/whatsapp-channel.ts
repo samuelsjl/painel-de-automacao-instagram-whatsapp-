@@ -44,6 +44,9 @@ export async function refreshWhatsappStatus(db: Db): Promise<boolean> {
   try {
     const status = await getEvolutionStatus();
     if (status.connected) {
+      // Número conectado (ownerJid) guardado para a aba Conexões
+      // mostrar qual número está pareado.
+      if (status.connectedNumber) db.settings.whatsappPhone = status.connectedNumber;
       if (db.settings.whatsappStatus !== 'conectado') {
         db.settings.whatsappStatus = 'conectado';
         logActivity(db, 'whatsapp', 'WhatsApp conectado e pronto para postar nos grupos.');
@@ -305,6 +308,7 @@ export async function disconnectWhatsapp(db: Db): Promise<void> {
     await clearWhatsAppAuth().catch(() => undefined);
   }
   db.settings.whatsappStatus = 'desconectado';
+  db.settings.whatsappPhone = null;
   db.settings.whatsappQrUrl = null;
   db.settings.whatsappQrAt = null;
   db.settings.whatsappPhoneCode = null;

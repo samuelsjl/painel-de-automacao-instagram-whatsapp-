@@ -18,6 +18,7 @@ export async function GET() {
         instanceExists: null,
         state: 'unknown',
         connected: false,
+        connectedNumber: null,
         message: 'A conexão do WhatsApp ainda não está pronta.',
       });
     }
@@ -25,9 +26,14 @@ export async function GET() {
     // O status guardado no painel acompanha o estado real.
     const db = await loadDb();
     const before = db.settings.whatsappStatus;
+    const beforePhone = db.settings.whatsappPhone;
     await refreshWhatsappStatus(db);
-    if (db.settings.whatsappStatus !== before) await saveDb(db);
-    return NextResponse.json({ ...status, whatsappStatus: db.settings.whatsappStatus });
+    if (db.settings.whatsappStatus !== before || db.settings.whatsappPhone !== beforePhone) await saveDb(db);
+    return NextResponse.json({
+      ...status,
+      whatsappStatus: db.settings.whatsappStatus,
+      connectedNumber: status.connected ? (status.connectedNumber ?? db.settings.whatsappPhone) : null,
+    });
   } catch (e) {
     return NextResponse.json({ error: evolutionErrorMessage(e) }, { status: 502 });
   }
