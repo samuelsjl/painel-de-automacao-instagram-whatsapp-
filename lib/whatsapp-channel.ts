@@ -16,7 +16,9 @@ import {
   getEvolutionStatus,
   listEvolutionGroups,
   logoutEvolution,
+  sendEvolutionAudioToGroup,
   sendEvolutionMediaToGroup,
+  sendEvolutionStickerToGroup,
   sendEvolutionTextToGroup,
 } from './evolution';
 import {
@@ -326,4 +328,59 @@ export async function disconnectWhatsapp(db: Db): Promise<void> {
 
 export function whatsappErrorMessage(e: unknown): string {
   return evolutionConfigured() ? evolutionErrorMessage(e) : pairingErrorMessage(e);
+}
+
+// Captura WhatsApp → WhatsApp: repassa o conteúdo capturado do
+// grupo de origem aos grupos ativos, cada tipo pelo seu caminho
+// (texto, foto/vídeo/documento com legenda, áudio e figurinha sem
+// legenda — nesses dois, o texto/link vai em mensagem separada
+// logo depois). Resultado por grupo.
+export interface CaptureToSend {
+  kind: 'text' | 'image' | 'video' | 'audio' | 'document' | 'sticker';
+  text: string;
+  mediaUrl?: string | null;
+  mimetype?: string;
+  fileName?: string;
+}
+
+export async function sendCaptureToGroups(
+  capture: CaptureToSend,
+  groupNames: string[],
+): Promise<{ group: string; ok: boolean; error?: string }[]> {
+  if (!evolutionConfigured()) {
+    return groupNames.map((group) => ({ group, ok: false, error: 'whatsapp-nao-configurado' }));
+  }
+  const groups = await listEvolutionGroups();
+  const jidByName = new Map<string, string>();
+  for (const g of groups) {
+    if (g.id && g.subject) jidByName.set(g.subject.trim().toLowerCase(), g.id);
+  }
+  const results: { group: string; ok: boolean; error?: string }[] = [];
+  for (const name of groupNames) {
+    const jid = jidByName.get(name.trim().toLowerCase());
+    if (!jid) {
+      results.push({ group: name, ok: false, error: 'grupo-nao-encontrado-no-whatsapp' });
+      continue;
+    }
+    try {
+      if (capture.kind === 'text') {
+        await sendEvolutionTextToGroup(jid, capture.text);
+      } else if (!capture.mediaUrl) {
+        throw new Error('sem-arquivo');
+      } else if (capture.kind === 'audio') {
+        await sendEvolutionAudioToGroup(jid, capture.mediaUrl);
+        if (capture.text) await sendEvolutionTextToGroup(jid, capture.text);
+      } else if (capture.kind === 'sticker') {
+        await sendEvolutionStickerToGroup(jid, capture.mediaUrl);
+        if (capture.text) await sendEvolutionTextToGroup(jid, capture.text);
+      } else {
+        await sendEvolutionMediaToGroup(jid, capture.mediaUrl, capture.text, capture.kind, capture.mimetype, capture.fileName);
+      }
+      results.push({ group: name, ok: true });
+    } catch (e) {
+      console.error('[whatsapp] falha ao repassar captura ao grupo', name, ':', e instanceof Error ? e.message : String(e));
+      results.push({ group: name, ok: false, error: e instanceof Error ? e.message.slice(0, 160) : 'falha-envio' });
+    }
+  }
+  return results;
 }

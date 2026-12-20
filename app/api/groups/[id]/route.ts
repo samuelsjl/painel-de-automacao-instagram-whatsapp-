@@ -15,7 +15,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     db,
     'group',
     typeof body.captureFrom === 'boolean'
-      ? `Captura automática de vídeos do grupo "${group.name}" ${group.captureFrom ? 'ligada' : 'desligada'}.`
+      ? `Captura automática do grupo "${group.name}" ${group.captureFrom ? 'ligada' : 'desligada'}.`
       : `Grupo "${group.name}" ${group.enabled ? 'ativado' : 'pausado'}.`,
   );
   await saveDb(db);

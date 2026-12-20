@@ -332,18 +332,38 @@ export async function sendEvolutionMediaToGroup(
   groupJid: string,
   mediaUrl: string,
   caption: string,
-  mediatype: 'video' | 'image',
+  mediatype: 'video' | 'image' | 'document',
+  mimetype?: string,
+  fileName?: string,
 ): Promise<unknown> {
   return evo(`/message/sendMedia/${instanceName()}`, {
     method: 'POST',
     body: JSON.stringify({
       number: groupJid,
       mediatype,
-      mimetype: mediatype === 'video' ? 'video/mp4' : 'image/jpeg',
+      mimetype: mimetype || (mediatype === 'video' ? 'video/mp4' : mediatype === 'image' ? 'image/jpeg' : 'application/octet-stream'),
       media: mediaUrl,
       caption,
-      fileName: mediatype === 'video' ? 'reel.mp4' : 'foto.jpg',
+      fileName: fileName || (mediatype === 'video' ? 'video.mp4' : mediatype === 'image' ? 'foto.jpg' : 'arquivo'),
     }),
+  }, true);
+}
+
+// Áudio de voz/arquivo: endpoint próprio da Evolution
+// (sendWhatsAppAudio), sem legenda — link/descrição vão em
+// mensagem de texto separada quando houver.
+export async function sendEvolutionAudioToGroup(groupJid: string, audioUrl: string): Promise<unknown> {
+  return evo(`/message/sendWhatsAppAudio/${instanceName()}`, {
+    method: 'POST',
+    body: JSON.stringify({ number: groupJid, audio: audioUrl }),
+  }, true);
+}
+
+// Figurinha (webp): endpoint sendSticker, também sem legenda.
+export async function sendEvolutionStickerToGroup(groupJid: string, stickerUrl: string): Promise<unknown> {
+  return evo(`/message/sendSticker/${instanceName()}`, {
+    method: 'POST',
+    body: JSON.stringify({ number: groupJid, sticker: stickerUrl }),
   }, true);
 }
 
@@ -352,7 +372,7 @@ export async function sendEvolutionVideoToGroup(groupJid: string, mediaUrl: stri
 }
 
 // Liga o webhook de mensagens recebidas apontando para o painel
-// (captura automática de vídeos de um grupo para outro). base64:
+// (captura automática de um grupo para outro). base64:
 // true faz a mídia vir junto no payload, sem precisar baixar
 // depois. O segredo, quando configurado, vai num header que o
 // endpoint do painel confere antes de processar qualquer coisa.

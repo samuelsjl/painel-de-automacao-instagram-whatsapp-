@@ -74,7 +74,7 @@ function MediaPreview({
     if (videoRef.current) videoRef.current.muted = muted;
   }, [muted]);
 
-  if (v.videoUrl) {
+  if (v.videoUrl && (v.mediaType === 'video' || !v.mediaType)) {
     return (
       <>
         <video
@@ -107,10 +107,10 @@ function MediaPreview({
   }
   return (
     <div className="media-placeholder">
-      <span style={{ fontSize: 28 }}>{v.mediaType === 'image' ? '🖼' : '▶'}</span>
-      <b>@{v.sourceUsername}</b>
-      <span>{isReelPost(v.postUrl) ? 'Reel' : v.mediaType === 'image' ? 'Foto' : 'Vídeo'} aguardando download</span>
-      <a href={v.postUrl} target="_blank" rel="noreferrer">Ver no Instagram ↗</a>
+      <span style={{ fontSize: 28 }}>{{ image: '🖼', text: '💬', audio: '🎙', document: '📄', sticker: '🏷' }[v.mediaType] ?? '▶'}</span>
+      <b>{v.postUrl ? `@${v.sourceUsername}` : v.sourceUsername}</b>
+      <span>{isReelPost(v.postUrl) ? 'Reel' : { image: 'Foto', text: 'Texto capturado', audio: 'Áudio capturado', document: 'Documento capturado', sticker: 'Figurinha capturada' }[v.mediaType] ?? 'Vídeo aguardando download'}</span>
+      {v.postUrl ? <a href={v.postUrl} target="_blank" rel="noreferrer">Ver no Instagram ↗</a> : null}
     </div>
   );
 }
@@ -338,7 +338,7 @@ export default function Page() {
     }
   };
 
-  // Liga a captura automática: vídeo/foto que cair no grupo
+  // Liga a captura automática: conteúdo que cair no grupo
   // marcado como origem posta sozinho nos grupos ativos.
   const setupCapture = async () => {
     setCaptureLoading(true);
@@ -773,7 +773,7 @@ export default function Page() {
           <div className="panel">
             <h2>Grupos de WhatsApp</h2>
             <p>Cadastre os grupos onde você é dono/admin. Só os grupos ativos recebem os vídeos.</p>
-            <p>Quer pegar vídeo de outro grupo? Toque em <b>Capturar vídeos daqui</b> no grupo de origem e depois em <b>Ligar captura automática</b>: vídeo ou foto que cair lá posta sozinho nos seus grupos ativos, com sua descrição e seu link.</p>
+            <p>Quer pegar conteúdo de outro grupo? Toque em <b>Capturar daqui</b> no grupo de origem e depois em <b>Ligar captura automática</b>: texto, foto, vídeo, áudio, documento e figurinha que caírem lá postam sozinhos nos seus grupos ativos, com sua descrição e seu link. Texto com link de outra pessoa não repassa.</p>
             <div className="row">
               <input type="text" placeholder="Nome exato do grupo" value={group} onChange={(e) => setGroup(e.target.value)} />
               <button className="btn" onClick={() => run(() => api('/api/groups', 'POST', { name: group }).then(() => setGroup('')), 'Grupo adicionado.')} disabled={!group.trim()}>Adicionar grupo</button>{' '}
@@ -782,10 +782,10 @@ export default function Page() {
             <ul className="list">
               {dash.groups.map((g) => (
                 <li key={g.id} className="item">
-                  <span>{g.name}<small>{g.enabled ? 'Ativo — recebe os posts' : 'Pausado'}{g.captureFrom ? ' · 📥 capturando vídeos daqui' : ''}</small></span>
+                  <span>{g.name}<small>{g.enabled ? 'Ativo — recebe os posts' : 'Pausado'}{g.captureFrom ? ' · 📥 capturando daqui' : ''}</small></span>
                   <span>
                     <button className="btn ghost" onClick={() => run(() => api(`/api/groups/${g.id}`, 'PATCH', { enabled: !g.enabled }), 'Grupo atualizado.')}>{g.enabled ? 'Ativo' : 'Pausado'}</button>{' '}
-                    <button className="btn ghost" onClick={() => run(() => api(`/api/groups/${g.id}`, 'PATCH', { captureFrom: !g.captureFrom }), g.captureFrom ? 'Captura desse grupo desligada.' : 'Esse grupo virou origem: agora toque em "Ligar captura automática".')}>{g.captureFrom ? '📥 Capturando daqui' : 'Capturar vídeos daqui'}</button>{' '}
+                    <button className="btn ghost" onClick={() => run(() => api(`/api/groups/${g.id}`, 'PATCH', { captureFrom: !g.captureFrom }), g.captureFrom ? 'Captura desse grupo desligada.' : 'Esse grupo virou origem: agora toque em "Ligar captura automática".')}>{g.captureFrom ? '📥 Capturando daqui' : 'Capturar daqui'}</button>{' '}
                     <button className="btn ghost" onClick={() => run(() => api(`/api/groups/${g.id}`, 'DELETE'), 'Grupo removido.')}>Remover</button>
                   </span>
                 </li>

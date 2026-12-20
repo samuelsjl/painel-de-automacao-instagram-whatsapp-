@@ -35,7 +35,7 @@ export async function POST(req: Request) {
       db,
       'whatsapp',
       captureGroups.length > 0
-        ? `Captura automática ligada: vídeos de ${captureGroups.join(', ')} serão postados nos grupos ativos.`
+        ? `Captura automática ligada: conteúdo de ${captureGroups.join(', ')} será postado nos grupos ativos.`
         : 'Captura automática ligada, mas nenhum grupo está marcado como origem ainda.',
     );
     await saveDb(db);
@@ -46,8 +46,8 @@ export async function POST(req: Request) {
       targets,
       message:
         captureGroups.length > 0
-          ? `Captura automática ligada: vídeo que cair em ${captureGroups.join(', ')} posta sozinho nos grupos ativos.`
-          : 'Captura ligada, mas falta marcar um grupo como origem: toque em "Capturar vídeos daqui" no grupo certo.',
+          ? `Captura automática ligada: texto, foto, vídeo, áudio, documento e figurinha que caírem em ${captureGroups.join(', ')} postam sozinhos nos grupos ativos.`
+          : 'Captura ligada, mas falta marcar um grupo como origem: toque em "Capturar daqui" no grupo certo.',
     });
   } catch (e) {
     return NextResponse.json({ error: whatsappErrorMessage(e) }, { status: 502 });
