@@ -24,6 +24,9 @@ export async function GET() {
   return NextResponse.json({
     pronta: missing.length === 0,
     faltando: missing,
+    // Só presença da chave, nunca o valor — para a tela de Dublagem.
+    openaiConfigurada: Boolean(process.env.OPENAI_API_KEY),
+    elevenlabsConfigurada: Boolean(process.env.ELEVENLABS_API_KEY),
     blobConfigurado: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
   });
 }

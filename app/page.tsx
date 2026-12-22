@@ -17,7 +17,7 @@ type Dash = {
     whatsappQrAt: string | null; whatsappQrUrl: string | null; whatsappStatus: string;
   };
   setup: { automationOn: boolean; completed: number; hasGroup: boolean; hasProfile: boolean; instagramConnected: boolean; total: number; whatsappConnected: boolean };
-  videos: { id: number; instagramPostId: string; sourceUsername: string; postUrl: string; caption: string; status: string; mediaType: string; videoUrl: string | null; thumbnailUrl: string | null; profilePictureUrl: string | null; likes: number | null; comments: number | null; postCreatedAt: string | null }[];
+  videos: { id: number; instagramPostId: string; sourceUsername: string; postUrl: string; caption: string; status: string; mediaType: string; videoUrl: string | null; thumbnailUrl: string | null; profilePictureUrl: string | null; likes: number | null; comments: number | null; postCreatedAt: string | null; dubStatus?: string; dubbedVideoUrl?: string | null; dubbedAt?: string | null; dubError?: string | null; dubInfo?: { speakers: number; segments: number } | null }[];
   scheduledPosts: { id: number; videoId: number; groupIds: number[]; scheduledAt: string; status: string }[];
 };
 
@@ -186,7 +186,11 @@ async function api(path: string, method = 'GET', body?: unknown) {
 }
 
 export default function Page() {
-  const [tab, setTab] = useState<'inicio' | 'conexoes' | 'conteudo'>('inicio');
+  const [tab, setTab] = useState<'inicio' | 'conexoes' | 'conteudo' | 'dublagem'>('inicio');
+  // Dublagem: estado da configuração (só presença da chave, sem valor)
+  // e qual vídeo está dublando agora (botão travado durante o processo).
+  const [dubConfig, setDubConfig] = useState<{ pronta: boolean; faltando: string[]; openaiConfigurada: boolean; elevenlabsConfigurada: boolean; blobConfigurado: boolean } | null>(null);
+  const [dubbingId, setDubbingId] = useState<number | null>(null);
   const [dash, setDash] = useState<Dash | null>(null);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
@@ -233,6 +237,20 @@ export default function Page() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  // Link direto para a aba: /?aba=dublagem abre já na Dublagem.
+  useEffect(() => {
+    const aba = new URLSearchParams(window.location.search).get('aba');
+    if (aba === 'dublagem' || aba === 'conexoes' || aba === 'conteudo') setTab(aba);
+  }, []);
+
+  // Estado da configuração de dublagem ao abrir a aba.
+  useEffect(() => {
+    if (tab !== 'dublagem') return;
+    void (async () => {
+      try { setDubConfig(await api('/api/dublar')); } catch { setDubConfig(null); }
+    })();
+  }, [tab]);
 
   // Enquanto aguarda conexão, atualiza o painel a cada 5 s: o
   // servidor marca "conectado" sozinho quando o QR é escaneado.
@@ -512,6 +530,7 @@ export default function Page() {
         <button className={tab === 'inicio' ? 'tab on' : 'tab'} onClick={() => setTab('inicio')}>Início</button>
         <button className={tab === 'conexoes' ? 'tab on' : 'tab'} onClick={() => setTab('conexoes')}>Conexões</button>
         <button className={tab === 'conteudo' ? 'tab on' : 'tab'} onClick={() => setTab('conteudo')}>Conteúdo</button>
+        <button className={tab === 'dublagem' ? 'tab on' : 'tab'} onClick={() => setTab('dublagem')}>🎙 Dublagem</button>
       </nav>
 
       {err && <p style={{ color: '#ffb4b4' }}>{err}</p>}
@@ -924,6 +943,87 @@ export default function Page() {
                     <small><a href={v.postUrl} target="_blank" rel="noreferrer">{v.postUrl}</a> · status: {v.status}</small>
                   </span>
                   <button className="btn ghost" onClick={() => run(() => api(`/api/videos/${v.id}`, 'PATCH', { status: 'postado' }), 'Vídeo marcado como postado.')}>Marcar postado</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </>
+      )}
+
+      {dash && tab === 'dublagem' && (
+        <>
+          <div className="panel">
+            <h2>🎙 Dublagem automática (inglês → português)</h2>
+            <p>Os vídeos dos perfis gringos são dublados para português brasileiro, com uma voz diferente para cada personagem, e vão para a conta <b>@historiasdabiblia46</b>.</p>
+            <div className="row">
+              <span className={dubConfig?.openaiConfigurada ? 'badge ok' : 'badge warn'}>
+                Chave OpenAI: {dubConfig ? (dubConfig.openaiConfigurada ? 'ligada ✅' : 'não ligada') : 'verificando…'}
+              </span>
+              <span className={dubConfig?.pronta ? 'badge ok' : 'badge warn'}>
+                Sistema: {dubConfig ? (dubConfig.pronta ? 'pronto para dublar ✅' : 'faltando configuração') : 'verificando…'}
+              </span>
+              <span className="badge">Destino: @historiasdabiblia46 (Instagram)</span>
+            </div>
+            {dubConfig && !dubConfig.pronta && (
+              <p className="muted">Faltando: {dubConfig.faltando.join('; ')}</p>
+            )}
+            <p className="muted">TikTok e Facebook com o mesmo nome ainda serão criados; a postagem automática entra depois que as contas estiverem prontas. Por enquanto, dubla aqui e o vídeo dublado fica salvo nesta tela.</p>
+          </div>
+
+          <div className="panel">
+            <h2>Perfis que vamos dublar</h2>
+            <ul className="list">
+              {[
+                { u: 'holyvlogsz', nota: 'histórias bíblicas em inglês' },
+                { u: 'apostolos_cantam', nota: 'já posta em português — confirmar se entra mesmo' },
+                { u: 'yapayzekatasarliyor', nota: 'criador de IA' },
+                { u: 'godbackedguy', nota: 'pastor/autor em inglês' },
+              ].map((p) => (
+                <li key={p.u} className="item">
+                  <span><b>@{p.u}</b><small>{p.nota}</small></span>
+                  <a className="btn ghost" href={`https://www.instagram.com/${p.u}/`} target="_blank" rel="noreferrer">Ver perfil ↗</a>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="panel">
+            <h2>Vídeos da biblioteca</h2>
+            <p>Escolha um vídeo e toque em <b>Dublar</b>. A dublagem leva alguns minutos e usa centavos do saldo da OpenAI. Quando terminar, o vídeo dublado aparece aqui para assistir.</p>
+            {dash.videos.filter((v) => v.mediaType !== 'image').length === 0 && (
+              <p>Nenhum vídeo na biblioteca ainda. Quando um perfil monitorado postar, o vídeo aparece aqui.</p>
+            )}
+            <ul className="list">
+              {dash.videos.filter((v) => v.mediaType !== 'image').map((v) => (
+                <li key={v.id} className="item" style={{ alignItems: 'flex-start' }}>
+                  <span style={{ flex: 1 }}>
+                    <b>@{v.sourceUsername}</b>{' '}
+                    {v.dubStatus === 'dublado' && <span className="badge ok">dublado ✅</span>}
+                    {v.dubStatus === 'dublando' && <span className="badge warn">dublando…</span>}
+                    {v.dubStatus === 'erro' && <span className="badge warn">erro na dublagem</span>}
+                    {!v.dubStatus && <span className="badge">ainda não dublado</span>}
+                    <small>{v.caption || '(sem legenda)'}</small>
+                    {v.dubInfo && <small>{v.dubInfo.speakers} personagem(ns) · {v.dubInfo.segments} trecho(s){v.dubbedAt ? ` · ${new Date(v.dubbedAt).toLocaleString('pt-BR')}` : ''}</small>}
+                    {v.dubError && <small style={{ color: '#ffb4b4' }}>{v.dubError}</small>}
+                    {v.dubbedVideoUrl && (
+                      <span style={{ display: 'block', marginTop: 10 }}>
+                        <video src={v.dubbedVideoUrl} controls playsInline preload="metadata" style={{ width: '100%', maxWidth: 320, borderRadius: 14, background: '#000' }} />
+                        <small><a href={v.dubbedVideoUrl} target="_blank" rel="noreferrer">Abrir vídeo dublado ↗</a></small>
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    className="btn ig"
+                    disabled={dubbingId !== null || v.dubStatus === 'dublando'}
+                    onClick={async () => {
+                      if (!window.confirm(`Dublar o vídeo de @${v.sourceUsername} para português? Usa centavos do saldo da OpenAI e leva alguns minutos.`)) return;
+                      setDubbingId(v.id);
+                      await run(() => api('/api/dublar', 'POST', { videoId: v.id }), 'Vídeo dublado! Ele já aparece aqui embaixo para assistir.');
+                      setDubbingId(null);
+                    }}
+                  >
+                    {dubbingId === v.id ? 'Dublando…' : v.dubStatus === 'dublado' ? 'Dublar de novo' : '🎙 Dublar'}
+                  </button>
                 </li>
               ))}
             </ul>
