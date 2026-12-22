@@ -25,6 +25,7 @@ export default function Acesso() {
   // Preserva a aba do link direto (ex.: /?aba=dublagem) após o login.
   const destino = () => {
     const aba = new URLSearchParams(window.location.search).get('aba');
+    if (aba === 'dublagem') return '/dublagem';
     return aba ? `/?aba=${encodeURIComponent(aba)}` : '/';
   };
 

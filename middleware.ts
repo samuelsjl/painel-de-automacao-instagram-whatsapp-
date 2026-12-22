@@ -41,6 +41,13 @@ export async function middleware(req: NextRequest) {
   }
   const url = req.nextUrl.clone();
   url.pathname = '/acesso';
+  // Link direto da dublagem (/dublagem ou /?aba=dublagem) volta para
+  // a sessão de dublagem depois do login, sem cair na tela inicial.
+  if (pathname === '/dublagem' || req.nextUrl.searchParams.get('aba') === 'dublagem') {
+    url.search = '?aba=dublagem';
+  } else {
+    url.search = '';
+  }
   return NextResponse.redirect(url);
 }
 

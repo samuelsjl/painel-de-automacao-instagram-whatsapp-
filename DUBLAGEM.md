@@ -37,6 +37,32 @@ Arquivos:
 Sem as chaves configuradas, a rota responde **501 listando exatamente
 o que falta** e nenhuma API externa é chamada (nada é cobrado).
 
+## Sessão de dublagem no painel (`/dublagem`)
+
+Botão **🎙 Dublagem automática** no painel abre a sessão própria em
+`/dublagem` (menu lateral; o painel original fica intacto e o link
+antigo `/?aba=dublagem` redireciona para lá):
+
+- **Visão geral** — status (chave OpenAI ligada, sem valor), destino
+  `@historiasdabiblia46` (só Instagram; Samuel decidiu não criar
+  TikTok nem Facebook por enquanto), contadores e o ciclo em 4 passos.
+- **Perfis monitorados** — lista própria da dublagem (`db.dubProfiles`,
+  separada dos perfis do WhatsApp), com adicionar/pausar/remover.
+  Padrão: @holyvlogsz, @apostolos_cantam (já posta em português),
+  @yapayzekatasarliyor, @godbackedguy.
+- **Vídeos** — biblioteca com status, filtro/busca, botão Dublar e
+  player do dublado.
+- **Fila de postagem** — dublados aguardando, ritmo de 1/dia
+  (configurável), marcar como postado com o link do reel e lista de
+  já postados. Postagem automática continua stub ("em preparação").
+- **Configurações** — interruptores baixar/dublar/postar automático
+  (preferências salvas em `settings.dubAuto*`; baixar/dublar automáticos
+  dos perfis de dublagem ainda não entram na verificação periódica),
+  ritmo por dia e @ de destino.
+
+API da sessão: `app/api/dublagem/route.ts` (GET estado; POST ações
+add/remove/toggle-profile, settings, mark/unmark-posted).
+
 ## Chaves que o Samuel precisa providenciar
 
 Definir na Vercel → projeto → Settings → Environment Variables.

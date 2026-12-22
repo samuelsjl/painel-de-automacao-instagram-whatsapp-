@@ -238,10 +238,12 @@ export default function Page() {
 
   useEffect(() => { load(); }, [load]);
 
-  // Link direto para a aba: /?aba=dublagem abre já na Dublagem.
+  // Link direto antigo /?aba=dublagem: a dublagem virou sessão
+  // própria em /dublagem (menu lateral), então redireciona para lá.
   useEffect(() => {
     const aba = new URLSearchParams(window.location.search).get('aba');
-    if (aba === 'dublagem' || aba === 'conexoes' || aba === 'conteudo') setTab(aba);
+    if (aba === 'dublagem') { window.location.replace('/dublagem'); return; }
+    if (aba === 'conexoes' || aba === 'conteudo') setTab(aba);
   }, []);
 
   // Estado da configuração de dublagem ao abrir a aba.
@@ -524,13 +526,22 @@ export default function Page() {
             Sair
           </button>
         </p>
+        <p style={{ marginTop: 16 }}>
+          <a
+            href="/dublagem"
+            className="btn ig"
+            style={{ fontSize: 17, padding: '14px 26px', textDecoration: 'none', display: 'inline-block' }}
+          >
+            🎙 Dublagem automática →
+          </a>
+        </p>
       </section>
 
       <nav className="tabs">
         <button className={tab === 'inicio' ? 'tab on' : 'tab'} onClick={() => setTab('inicio')}>Início</button>
         <button className={tab === 'conexoes' ? 'tab on' : 'tab'} onClick={() => setTab('conexoes')}>Conexões</button>
         <button className={tab === 'conteudo' ? 'tab on' : 'tab'} onClick={() => setTab('conteudo')}>Conteúdo</button>
-        <button className={tab === 'dublagem' ? 'tab on' : 'tab'} onClick={() => setTab('dublagem')}>🎙 Dublagem</button>
+        <a className="tab" href="/dublagem" style={{ textDecoration: 'none' }}>🎙 Dublagem</a>
       </nav>
 
       {err && <p style={{ color: '#ffb4b4' }}>{err}</p>}
@@ -539,6 +550,13 @@ export default function Page() {
 
       {dash && tab === 'inicio' && (
         <>
+          <div className="panel" style={{ borderColor: 'rgba(245,166,35,.55)' }}>
+            <h2>🎙 Dublagem automática</h2>
+            <p>Vídeos dos perfis gringos dublados para português, com voz por personagem, para o Instagram @historiasdabiblia46. Perfis, vídeos, fila de postagem e configurações ficam na sessão própria da dublagem.</p>
+            <div className="row">
+              <a href="/dublagem" className="btn ig" style={{ textDecoration: 'none' }}>Abrir a dublagem →</a>
+            </div>
+          </div>
           <div className="panel">
             <h2>Configuração — {dash.setup.completed} de {dash.setup.total} passos</h2>
             <div className="check">
@@ -967,7 +985,7 @@ export default function Page() {
             {dubConfig && !dubConfig.pronta && (
               <p className="muted">Faltando: {dubConfig.faltando.join('; ')}</p>
             )}
-            <p className="muted">TikTok e Facebook com o mesmo nome ainda serão criados; a postagem automática entra depois que as contas estiverem prontas. Por enquanto, dubla aqui e o vídeo dublado fica salvo nesta tela.</p>
+            <p className="muted">Só Instagram por enquanto (sem TikTok nem Facebook). A sessão completa da dublagem, com menu lateral, fica em /dublagem.</p>
           </div>
 
           <div className="panel">

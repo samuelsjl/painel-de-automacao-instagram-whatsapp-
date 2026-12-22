@@ -53,6 +53,19 @@ export interface Settings {
   whatsappQrAt: string | null;
   whatsappQrUrl: string | null;
   whatsappStatus: WhatsappStatus;
+  // Sessão de dublagem automática (app/dublagem). Preferências do
+  // ciclo baixar → dublar → postar; a postagem automática ainda é
+  // stub (lib/publicacao.ts) e baixar/dublar automáticos dos perfis
+  // de dublagem ainda não entram na verificação periódica — os
+  // interruptores guardam a escolha para quando ligarem de verdade.
+  // DB antigo sem os campos: normalize() põe os padrões.
+  dubAutoDownload: boolean;
+  dubAutoDub: boolean;
+  dubAutoPost: boolean;
+  /** Ritmo da fila de postagem (vídeos por dia). Padrão 1. */
+  dubPostsPerDay: number;
+  /** @ de destino dos vídeos dublados (só Instagram por enquanto). */
+  dubDestination: string;
 }
 
 export interface Profile {
@@ -62,6 +75,17 @@ export interface Profile {
   includeReels: boolean;
   includeStories: boolean;
   includeVideoPosts: boolean;
+  createdAt: string;
+}
+
+// Perfil gringo monitorado só para dublagem — lista separada dos
+// perfis do WhatsApp (profiles), para não misturar as automações:
+// adicionar um perfil aqui NÃO posta nada nos grupos.
+export interface DubProfile {
+  id: number;
+  username: string;
+  enabled: boolean;
+  note: string;
   createdAt: string;
 }
 
@@ -129,6 +153,8 @@ export interface Video {
   // Publicação do vídeo dublado nas contas novas (stub em
   // lib/publicacao.ts; preenchido quando as contas existirem).
   publishedInstagramAt?: string | null;
+  /** Link do reel postado (preenchido ao marcar como postado). */
+  publishedInstagramUrl?: string | null;
   publishedTiktokAt?: string | null;
 }
 
@@ -151,6 +177,7 @@ export interface ActivityEntry {
 export interface Db {
   settings: Settings;
   profiles: Profile[];
+  dubProfiles: DubProfile[];
   groups: WaGroup[];
   contacts: Contact[];
   videos: Video[];
@@ -233,8 +260,14 @@ export function seedDb(): Db {
       whatsappQrAt: '2026-12-07T20:07:46.293Z',
       whatsappQrUrl: null,
       whatsappStatus: 'aguardando_pareamento',
+      dubAutoDownload: true,
+      dubAutoDub: true,
+      dubAutoPost: false,
+      dubPostsPerDay: 1,
+      dubDestination: 'historiasdabiblia46',
     },
     profiles: [],
+    dubProfiles: defaultDubProfiles(),
     groups: [],
     contacts: [],
     videos: seedVideos(),
@@ -251,6 +284,19 @@ export function seedDb(): Db {
       { id: 8, kind: 'whatsapp', message: 'QR Code do WhatsApp Web disponível no painel para leitura.', createdAt: '2026-12-07T20:07:46.342Z' },
     ],
   };
+}
+
+// Perfis de dublagem escolhidos pelo Samuel em 2026-12-22. Entram
+// como padrão quando o DB ainda não tem a lista; depois disso, quem
+// manda é a lista salva (adicionar/remover na sessão de dublagem).
+export function defaultDubProfiles(): DubProfile[] {
+  const at = '2026-12-22T11:00:00.000Z';
+  return [
+    { id: 1, username: 'holyvlogsz', enabled: true, note: 'histórias bíblicas em inglês', createdAt: at },
+    { id: 2, username: 'apostolos_cantam', enabled: true, note: 'já posta em português — confirmar se entra mesmo', createdAt: at },
+    { id: 3, username: 'yapayzekatasarliyor', enabled: true, note: 'criador de IA', createdAt: at },
+    { id: 4, username: 'godbackedguy', enabled: true, note: 'pastor/autor em inglês', createdAt: at },
+  ];
 }
 
 const token = () => process.env.BLOB_READ_WRITE_TOKEN || '';
@@ -306,8 +352,20 @@ function normalize(db: Partial<Db>): Db {
           ? db.settings.captionMode
           : 'original',
       customCaption: typeof db.settings?.customCaption === 'string' ? db.settings.customCaption : '',
+      dubAutoDownload: db.settings?.dubAutoDownload !== false,
+      dubAutoDub: db.settings?.dubAutoDub !== false,
+      dubAutoPost: db.settings?.dubAutoPost === true,
+      dubPostsPerDay:
+        typeof db.settings?.dubPostsPerDay === 'number' && db.settings.dubPostsPerDay >= 1
+          ? Math.min(10, Math.round(db.settings.dubPostsPerDay))
+          : 1,
+      dubDestination:
+        typeof db.settings?.dubDestination === 'string' && db.settings.dubDestination.trim()
+          ? db.settings.dubDestination.trim().replace(/^@/, '').toLowerCase()
+          : 'historiasdabiblia46',
     },
     profiles: db.profiles ?? [],
+    dubProfiles: Array.isArray(db.dubProfiles) ? db.dubProfiles : defaultDubProfiles(),
     groups: (db.groups ?? []).map((g) => ({
       ...g,
       jid: typeof g.jid === 'string' && g.jid ? g.jid : null,
@@ -374,6 +432,7 @@ export function dashboardView(db: Db) {
     groups: db.groups,
     contacts: db.contacts,
     profiles: db.profiles,
+    dubProfiles: db.dubProfiles,
     settings: db.settings,
     setup: {
       automationOn: db.settings.automationEnabled,
