@@ -22,11 +22,17 @@ export default function Acesso() {
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(false);
 
+  // Preserva a aba do link direto (ex.: /?aba=dublagem) após o login.
+  const destino = () => {
+    const aba = new URLSearchParams(window.location.search).get('aba');
+    return aba ? `/?aba=${encodeURIComponent(aba)}` : '/';
+  };
+
   useEffect(() => {
     fetch('/api/auth')
       .then((r) => r.json())
       .then((d) => {
-        if (d.authenticated) router.replace('/');
+        if (d.authenticated) router.replace(destino());
       })
       .catch(() => {});
   }, [router]);
@@ -42,7 +48,7 @@ export default function Acesso() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Chave incorreta.');
-      router.replace('/');
+      router.replace(destino());
       router.refresh();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Chave incorreta.');
