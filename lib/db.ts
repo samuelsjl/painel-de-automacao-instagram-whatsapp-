@@ -17,6 +17,10 @@ export type WhatsappStatus = 'desconectado' | 'aguardando_pareamento' | 'conecta
 // partir da descrição original, sem API externa.
 export type CaptionMode = 'original' | 'minha' | 'automatica';
 export type VideoStatus = 'baixado' | 'na_fila' | 'postado' | 'erro';
+// Dublagem automática en → pt-BR (lib/dublagem.ts, DUBLAGEM.md).
+// 'pendente' = ainda não dublou; DB antigo sem os campos conta como
+// pendente (campos opcionais, normalize() não precisa preencher).
+export type DubStatus = 'pendente' | 'dublando' | 'dublado' | 'erro';
 
 export interface Settings {
   automationEnabled: boolean;
@@ -108,6 +112,24 @@ export interface Video {
   postCreatedAt: string | null;
   status: VideoStatus;
   createdAt: string;
+  // Dublagem (opcionais; ausentes em registros antigos):
+  dubStatus?: DubStatus;
+  /** URL do MP4 dublado salvo no Blob. */
+  dubbedVideoUrl?: string | null;
+  dubbedAt?: string | null;
+  dubError?: string | null;
+  /** Resumo da dublagem: falantes, vozes usadas, nº de trechos. */
+  dubInfo?: {
+    speakers: number;
+    voices: Record<string, string>;
+    segments: number;
+    transcriber: string;
+    tts: string;
+  } | null;
+  // Publicação do vídeo dublado nas contas novas (stub em
+  // lib/publicacao.ts; preenchido quando as contas existirem).
+  publishedInstagramAt?: string | null;
+  publishedTiktokAt?: string | null;
 }
 
 export interface ScheduledPost {

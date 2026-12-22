@@ -14,7 +14,15 @@ const nextConfig = {
       '@whiskeysockets/baileys-core',
       'pino',
       'ws',
+      // ffmpeg-static exporta o caminho do binário; externo para o
+      // require em runtime apontar para node_modules de verdade.
+      'ffmpeg-static',
     ],
+    // O binário do ffmpeg (~77 MB) precisa entrar no pacote da função
+    // da rota de dublagem — o tracing automático não enxerga spawn().
+    outputFileTracingIncludes: {
+      '/api/dublar': ['./node_modules/ffmpeg-static/ffmpeg'],
+    },
   },
 };
 module.exports = nextConfig;
